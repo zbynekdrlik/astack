@@ -1101,6 +1101,71 @@ mod tests {
     }
 
     #[test]
+    fn a_band_that_moves_far_sounds_as_one_designed_at_every_sample() {
+        let fs = 48_000.0;
+        let len = samples(EQ_MS, fs) as usize;
+        let bell = |hz, gain, bw| band(BandKind::Peak, hz, gain, bw);
+        let shelf = |bw| band(BandKind::LowShelf, 234.0, 0.0, bw);
+        let cut = |bw| band(BandKind::HighPass, 8500.0, 1.0, bw);
+        for (from, to, sound, most) in [
+            (
+                bell(1000.0, 1.0, 2.0),
+                bell(1000.0, 1e-3, 2.0),
+                50.0,
+                0.0005,
+            ),
+            (bell(1000.0, 1.0, 2.0), bell(1000.0, 1e-5, 2.0), 50.0, 0.001),
+            (
+                bell(1000.0, 1e-3, 4.0),
+                bell(1000.0, 1e-3, 0.5),
+                1000.0,
+                0.005,
+            ),
+            (
+                bell(12_000.0, 1e-3, 4.0),
+                bell(12_000.0, 1e-3, 0.5),
+                12_000.0,
+                0.005,
+            ),
+            (shelf(4.0), shelf(0.3), 250.0, 0.05),
+            (cut(4.0), cut(0.13), 1500.0, 0.005),
+        ] {
+            for phase in 0..8 {
+                let start = 4 * len + phase * 7;
+                let mut heard: Vec<f64> = (0..start + 2 * len)
+                    .map(|i| (TAU * sound * i as f64 / fs).sin())
+                    .collect();
+                let mut want = heard.clone();
+                let mut eq = Equalizer::<1>::new(&single(from), fs);
+                eq.process([&mut heard[..start]]);
+                eq.set(&single(to));
+                eq.process([&mut heard[start..]]);
+                // The same way with a design of its own for each sample.
+                let mut state = [0.0; 2];
+                let keys = |b: &Band| [freq_key(b), gain_key(b), bw_key(b)];
+                let mut ramps = keys(&from).map(|key| Ramp::new(key, len as u32));
+                for (i, x) in want.iter_mut().enumerate() {
+                    if i == start {
+                        for (ramp, key) in ramps.iter_mut().zip(keys(&to)) {
+                            ramp.set(key);
+                        }
+                    }
+                    let [hz, db, bw] = ramps.each_mut().map(Ramp::tick);
+                    let now = Band {
+                        freq_hz: hz.exp2(),
+                        gain_lin: 10f64.powf(db / 20.0),
+                        bw_oct: bw.exp2(),
+                        ..to
+                    };
+                    *x = design(&now, fs).tick(&mut state, *x);
+                }
+                let off = max_diff(&heard[start..], &want[start..]);
+                assert!(off < most, "{from:?} to {to:?} at {sound} Hz: {off}");
+            }
+        }
+    }
+
+    #[test]
     fn another_kind_fades_in_without_a_click() {
         let low = single(band(BandKind::LowShelf, 200.0, 4.0, 1.0));
         let put = |b: Band| {
