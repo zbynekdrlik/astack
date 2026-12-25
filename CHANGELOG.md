@@ -6,7 +6,7 @@ Each release says here whether the sound of a part changed and what an applicati
 
 The sound of `astack-eq` changes while a band moves; at rest it is bit for bit the same.
 
-- A band that moves far in one go, a low shelf above all, no longer clicks (#6). Its filter is still designed every 16 samples, now for where the band is going, and its output glides there.
+- A band that moves far in one go, a low shelf above all, no longer clicks (#6). Its filter is still designed every 16 samples, now for where the band is going, and all of it glides there.
 - `astack-pan`: `StereoGain` works for either law, as `constant_power::StereoGain` and `reaper::StereoGain`; `mono_downmix` belongs to none. The names in `reaper` stay.
 - `astack-core`: `Ramp::left` and `Ramp::ahead`.
 
