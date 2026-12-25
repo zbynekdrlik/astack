@@ -1,2 +1,19 @@
 # astack
-Shared Rust parts for sound: processing, plug-in hosting, running trained networks
+
+Shared Rust parts for sound: processing, plug-in hosting, running trained networks.
+
+| Part | What it does |
+|---|---|
+| `astack-core` | Ramps, peak meters, the guard against broken samples |
+| `astack-eq` | An equaliser that sounds as REAPER's ReaEQ, and its response curve |
+| `astack-pan` | Pan laws, measured |
+
+Take a part by the tag of a release; the others do not come with it:
+
+```toml
+astack-eq = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.1.0" }
+```
+
+Sound is `f64`. What runs in the sound thread allocates nothing, locks nothing, waits for nothing and cannot panic. The sound of a released part does not change without [CHANGELOG.md](CHANGELOG.md) saying so.
+
+Licence: MIT or Apache-2.0, as you choose.

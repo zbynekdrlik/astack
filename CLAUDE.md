@@ -19,6 +19,13 @@ Shared Rust parts for sound, for all applications of the owner. An application t
 - Licence `MIT OR Apache-2.0`. iemmixer's `iem-limiter-mga` is a port of GPL-3.0 code and stays out.
 - Applications change over at their own next work on that part, so a released version stays usable and a breaking change says in its notes what to do.
 
+## Build, test, release
+
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. The version is in the root `Cargo.toml`, one for all parts.
+- A push to `main` makes the release: CI tags `v<version>` with the part `## <version>` of `CHANGELOG.md` as its notes. There is nothing to deploy.
+- `crates/*/goldens` is frozen: never edited, never generated anew, and no limit in a golden test is loosened.
+- A part that moves in keeps its sound: run the old and the new crate on the same input and compare the bits before its release.
+
 The stack and the other shared parts are in `~/.claude/rules/house-stack.md`.
 
 ## Tickets in other projects

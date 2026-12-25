@@ -1,0 +1,19 @@
+# Changes
+
+Each release says here whether the sound of a part changed and what an application has to do.
+
+## 0.1.0
+
+The first parts, taken over from iemmixer's `iem-dsp`. The sound is the same: on the same input astack gives bit for bit what `iem-dsp` of v3.3.12 and v3.3.17 gives.
+
+- `astack-core`: ramps, peak meters, the guard against broken samples
+- `astack-eq`: the equaliser that sounds as ReaEQ, and its response curve
+- `astack-pan`: REAPER's pan law and mono downmix
+
+Coming from `iem-dsp`, only the paths change:
+
+| `iem_dsp::` | now |
+|---|---|
+| `ramp`, `meter`, `sanitize` | `astack_core::` the same |
+| `eq` | `astack_eq` |
+| `pan` | `astack_pan::reaper` |
