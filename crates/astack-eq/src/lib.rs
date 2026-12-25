@@ -516,6 +516,8 @@ impl<const CH: usize> Equalizer<CH> {
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::LN_10;
+
     use super::*;
 
     const SR: f64 = 96_000.0;
@@ -1021,6 +1023,41 @@ mod tests {
         // Half of the way is a gain of 2.5; the ramp is a little behind.
         let half = peak(&x[23_900..24_100]);
         assert!((2.3..2.5).contains(&half), "{half}");
+    }
+
+    #[test]
+    fn a_shelf_that_moves_far_does_not_click() {
+        // A sine of 50 Hz at full level under a gain that rises evenly in dB:
+        // no step may be larger than those two together make it.
+        for fs in [44_100.0, 48_000.0, SR] {
+            let len = samples(EQ_MS, fs) as usize;
+            for (kind, hz, sound) in [
+                (BandKind::LowShelf, 200.0, 50.0),
+                (BandKind::LowShelf, 2000.0, 50.0),
+                (BandKind::Peak, 50.0, 50.0),
+            ] {
+                for (from_db, to_db) in [(-24.0, 12.0), (12.0, -24.0), (-12.0, 12.0)] {
+                    let at = |db: f64| single(band(kind, hz, 10f64.powf(db / 20.0), 2.0));
+                    let rate = (to_db - from_db as f64).abs() / len as f64 * LN_10 / 20.0;
+                    let most = 4.0 * (TAU * sound / fs + rate);
+                    for phase in 0..8 {
+                        let start = 4 * len + phase * (fs / sound / 8.0) as usize;
+                        let mut x: Vec<f64> = (0..start + 2 * len)
+                            .map(|i| (TAU * sound * i as f64 / fs).sin())
+                            .collect();
+                        let mut eq = Equalizer::<1>::new(&at(from_db), fs);
+                        eq.process([&mut x[..start]]);
+                        eq.set(&at(to_db));
+                        eq.process([&mut x[start..]]);
+                        let step = largest_step(&x[start - 1..]);
+                        assert!(
+                            step < 1.2 * most,
+                            "{kind:?} {hz} Hz, {from_db} to {to_db} dB at {fs}: {step}, not {most}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
