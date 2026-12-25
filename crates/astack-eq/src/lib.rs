@@ -208,14 +208,15 @@ fn flush(x: f64) -> f64 {
 
 /// Magnitude response of `params` in dB at `freq_hz` (a curve to draw): the
 /// filter's exact designs, evaluated analytically. Frequencies are limited to
-/// 0.499·fs; −300 dB floor.
+/// 0.499·fs; −300 dB floor. What [`Equalizer::new`] does not take is left out.
 pub fn response_db(params: &EqParams, sample_rate: f64, freq_hz: f64) -> f64 {
     let f = freq_hz.min(0.499 * sample_rate).max(0.0);
+    let global = valid_gain(params.global_gain).unwrap_or(1.0);
     let mag = params
         .bands
         .iter()
-        .filter(|b| b.enabled)
-        .fold(params.global_gain, |m, b| {
+        .filter(|b| b.enabled && b.is_valid())
+        .fold(global, |m, b| {
             m * design(b, sample_rate).magnitude(sample_rate, f)
         });
     if mag > 1e-15 {
@@ -223,6 +224,11 @@ pub fn response_db(params: &EqParams, sample_rate: f64, freq_hz: f64) -> f64 {
     } else {
         -300.0
     }
+}
+
+/// A global gain must be finite and not negative.
+fn valid_gain(gain: f64) -> Option<f64> {
+    (gain.is_finite() && gain >= 0.0).then_some(gain)
 }
 
 /// One band with its smoothed parameters and per-channel state.
@@ -363,11 +369,7 @@ impl<const CH: usize> Equalizer<CH> {
                 *state = BandState::new(b, sample_rate, len);
             }
         }
-        let global = if params.global_gain.is_finite() && params.global_gain >= 0.0 {
-            params.global_gain
-        } else {
-            1.0
-        };
+        let global = valid_gain(params.global_gain).unwrap_or(1.0);
         Self {
             sample_rate,
             bands,
@@ -386,8 +388,8 @@ impl<const CH: usize> Equalizer<CH> {
                 ok = false;
             }
         }
-        if params.global_gain.is_finite() && params.global_gain >= 0.0 {
-            self.global.set(params.global_gain);
+        if let Some(gain) = valid_gain(params.global_gain) {
+            self.global.set(gain);
         } else {
             ok = false;
         }

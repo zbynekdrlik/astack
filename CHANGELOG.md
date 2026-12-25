@@ -10,6 +10,10 @@ The first parts, taken over from iemmixer's `iem-dsp`. The sound is the same: on
 - `astack-eq`: the equaliser that sounds as ReaEQ, and its response curve
 - `astack-pan`: REAPER's pan law and mono downmix
 
+Only settings that are no number are treated otherwise: a volume that is not finite no longer reaches the sound of `StereoGain`, and `response_db` leaves out what the equaliser does not take.
+
+Known faults of the equaliser, as in `iem-dsp`, are in #4: keep a shelf above -40 dB, do not move a bell at gain 0, change settings at most every 16 samples, and expect a click when a band changes its kind.
+
 Coming from `iem-dsp`, only the paths change:
 
 | `iem_dsp::` | now |

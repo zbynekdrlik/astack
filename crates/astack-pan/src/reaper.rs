@@ -89,7 +89,9 @@ pub struct StereoGain {
 }
 
 impl StereoGain {
+    /// Rests at these values; a volume that is not finite is silence.
     pub fn new(sample_rate: f64, vol: f64, muted: bool, pan: f64) -> Self {
+        let vol = if vol.is_finite() { vol } else { 0.0 };
         let (gl, gr) = send_gains(vol, false, pan);
         let len = samples(GAIN_MS, sample_rate);
         Self {
@@ -99,10 +101,13 @@ impl StereoGain {
         }
     }
 
+    /// New targets. With a volume that is not finite only the mute is taken.
     pub fn set(&mut self, vol: f64, muted: bool, pan: f64) {
-        let (gl, gr) = send_gains(vol, false, pan);
-        self.l.set(gl);
-        self.r.set(gr);
+        if vol.is_finite() {
+            let (gl, gr) = send_gains(vol, false, pan);
+            self.l.set(gl);
+            self.r.set(gr);
+        }
         self.on.set(if muted { 0.0 } else { 1.0 });
     }
 
