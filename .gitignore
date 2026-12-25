@@ -1,0 +1,11 @@
+/target/
+mutants.out/
+mutants.out.old/
+.env
+*.env.local
+TARGETS.md
+credentials.json
+*.pem
+*.key
+.claude/settings.local.json
+.claude/worktrees/

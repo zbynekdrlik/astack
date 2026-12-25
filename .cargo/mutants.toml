@@ -1,0 +1,12 @@
+profile = "mutants"
+test_tool = "nextest"
+exclude_re = [
+  # Whether a filter's rest of 1e-30 counts as nothing changes the speed only.
+  "replace < with (<=|==) in flush",
+  # An equal peak replaces itself.
+  "replace > with >= in PeakMeter<CH>::observe",
+  # The logarithm of 0 is under the floor, so 0 gives the floor either way.
+  "replace > with >= in (to_db|gain_key)",
+  # At exactly 1e-15 both sides of the floor are -300 dB.
+  "replace > with >= in response_db",
+]
