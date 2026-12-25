@@ -790,13 +790,17 @@ mod tests {
         let mut y = vec![0.0; 6];
         eq.process([&mut y]);
         assert_ne!(eq.bands[2].coefs, start, "redesigned at sample 16");
-        // A new target restarts the count.
+        // A new target on the way keeps it too: sample 32 is the next one.
         let other = single(band(BandKind::Peak, 2000.0, 2.0, 1.0));
+        let mut z = vec![0.0; 5];
+        eq.process([&mut z]);
         eq.set(&other);
         let before = eq.bands[2].coefs;
-        let mut z = vec![0.0; 15];
+        let mut z = vec![0.0; 10];
         eq.process([&mut z]);
         assert_eq!(eq.bands[2].coefs, before);
+        eq.process([&mut [0.0]]);
+        assert_ne!(eq.bands[2].coefs, before);
         assert_eq!(DESIGN_EVERY, 16);
     }
 
@@ -845,10 +849,10 @@ mod tests {
 
     #[test]
     fn a_change_below_the_ramp_floor_applies_at_once() {
-        // −140 dB and gain 0 (a notch) share the −120 dB ramp key: nothing
-        // ramps, so the new design must be taken immediately.
+        // -140 and -160 dB share the -120 dB ramp key: nothing ramps, so the
+        // new design must be taken immediately.
         let from = single(band(BandKind::Peak, 1000.0, 1e-7, 1.0));
-        let to = single(band(BandKind::Peak, 1000.0, 0.0, 1.0));
+        let to = single(band(BandKind::Peak, 1000.0, 1e-8, 1.0));
         let mut eq = Equalizer::<1>::new(&from, SR);
         assert!(eq.set(&to));
         assert!(!eq.bands[2].moving());
@@ -858,6 +862,131 @@ mod tests {
         x[0] = 1.0;
         eq.process([&mut x]);
         assert_eq!(x, impulse_response(&to, SR, 64));
+    }
+
+    fn sine(hz: f64, n: usize) -> Vec<f64> {
+        (0..n).map(|i| (TAU * hz * i as f64 / SR).sin()).collect()
+    }
+
+    fn peak(x: &[f64]) -> f64 {
+        x.iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    /// The largest step from one sample to the next.
+    fn largest_step(x: &[f64]) -> f64 {
+        x.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+    }
+
+    #[test]
+    fn a_deep_shelf_falls_silent_and_hardly_overshoots() {
+        for kind in [BandKind::LowShelf, BandKind::HighShelf] {
+            for gain in [0.03, 0.005, 1e-5, 0.0] {
+                let p = single(band(kind, 1000.0, gain, 0.5));
+                let h = impulse_response(&p, SR, 9_600);
+                assert!(peak(&h[4_800..]) < 1e-9, "{kind:?} at {gain} rings");
+                for f in (20..10_000).step_by(20) {
+                    let db = response_db(&p, SR, f64::from(f));
+                    assert!(db < 1.3, "{kind:?} at {gain}: {db} dB at {f} Hz");
+                }
+            }
+        }
+        // At what was measured, and as deep as -30 dB, nothing holds it back.
+        let steepest = design(&band(BandKind::LowShelf, 1000.0, 0.0316, 0.5), SR);
+        assert!(steepest.k > 1.01 && steepest.k < 1.02, "{}", steepest.k);
+        assert_eq!(
+            design(&band(BandKind::LowShelf, 1000.0, 0.01, 0.5), SR).k,
+            1.0
+        );
+    }
+
+    #[test]
+    fn a_notch_that_comes_moves_or_goes_leaves_the_rest_alone() {
+        let notch = |hz| single(band(BandKind::Peak, hz, 0.0, 1.0));
+        let bell = single(band(BandKind::Peak, 1000.0, 1.0, 1.0));
+        for (from, to) in [
+            (notch(1000.0), notch(1100.0)),
+            (bell, notch(1000.0)),
+            (notch(1000.0), bell),
+        ] {
+            let mut x = sine(12_000.0, 3 * RAMP);
+            let mut eq = Equalizer::<1>::new(&from, SR);
+            eq.process([&mut x[..RAMP]]);
+            eq.set(&to);
+            eq.process([&mut x[RAMP..]]);
+            for part in x[RAMP / 2..].chunks(96) {
+                assert!(peak(part) > 0.9, "{from:?} to {to:?}: {}", peak(part));
+            }
+        }
+    }
+
+    #[test]
+    fn settings_that_never_rest_are_heard_all_the_same() {
+        let gain = |g| single(band(BandKind::Peak, 1000.0, g, 1.0));
+        let mut eq = Equalizer::<1>::new(&gain(1.0), SR);
+        let mut x = sine(1000.0, 48_000);
+        for (i, block) in x.chunks_mut(5).enumerate() {
+            eq.set(&gain(1.0 + 3.0 * i as f64 / 9_600.0));
+            eq.process([block]);
+        }
+        // Half of the way is a gain of 2.5; the ramp is a little behind.
+        let half = peak(&x[23_900..24_100]);
+        assert!((2.3..2.5).contains(&half), "{half}");
+    }
+
+    #[test]
+    fn another_kind_fades_in_without_a_click() {
+        let low = single(band(BandKind::LowShelf, 200.0, 4.0, 1.0));
+        let put = |b: Band| {
+            let mut p = low;
+            p.bands[1] = b;
+            p
+        };
+        let bell = put(band(BandKind::Peak, 1000.0, 1.5, 1.0));
+        let cut = put(band(BandKind::HighPass, 300.0, 1.0, 2.0));
+        let mut eq = Equalizer::<1>::new(&low, SR);
+        let mut x = sine(50.0, 9 * RAMP);
+        let (before, rest) = x.split_at_mut(4 * RAMP + 300);
+        eq.process([before]);
+        let moves = largest_step(&before[RAMP..]);
+        // The second change comes in the middle of the first one's fade.
+        eq.set(&bell);
+        eq.process([&mut rest[..RAMP / 2]]);
+        eq.set(&cut);
+        assert_eq!(eq.params(), cut);
+        eq.process([&mut rest[RAMP / 2..RAMP]]);
+        assert_eq!(eq.bands[1].target, cut.bands[1], "it began at the end");
+        eq.process([&mut rest[RAMP..]]);
+        assert!(largest_step(&x) < 1.5 * moves, "{}", largest_step(&x));
+        // Then only the last filter works, as one that was always there.
+        let mut fresh = sine(50.0, 9 * RAMP);
+        Equalizer::<1>::new(&cut, SR).process([&mut fresh]);
+        assert!(max_diff(&x[8 * RAMP..], &fresh[8 * RAMP..]) < 1e-6);
+    }
+
+    #[test]
+    fn a_change_of_kind_that_is_taken_back_does_not_come() {
+        let bell = |hz| single(band(BandKind::Peak, hz, 2.0, 1.0));
+        let mut shelf = bell(1000.0);
+        shelf.bands[2].kind = BandKind::HighShelf;
+        let mut eq = Equalizer::<1>::new(&bell(1000.0), SR);
+        eq.set(&shelf);
+        eq.set(&bell(1000.0));
+        eq.set(&shelf);
+        eq.process([&mut vec![0.0; 2 * RAMP]]);
+        assert_eq!(eq.params(), shelf);
+        assert_eq!(eq.bands[2].target, shelf.bands[2]);
+        // Switched off while a kind waits, the band comes back as that kind.
+        let mut off = bell(1000.0);
+        eq.set(&off);
+        off.bands[2] = shelf.bands[2];
+        off.bands[2].enabled = false;
+        eq.set(&bell(500.0));
+        eq.process([&mut vec![0.0; 1]]);
+        eq.set(&off);
+        eq.process([&mut vec![0.0; 2 * RAMP]]);
+        assert_eq!(eq.params(), off);
+        assert_eq!(eq.bands[2].target, off.bands[2]);
+        assert!(eq.is_identity());
     }
 
     #[test]
