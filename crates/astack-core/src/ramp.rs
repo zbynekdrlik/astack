@@ -50,6 +50,20 @@ impl Ramp {
         self.left > 0
     }
 
+    /// Samples until it rests.
+    pub const fn left(&self) -> u32 {
+        self.left
+    }
+
+    /// The value after `samples` more steps, if no other target comes.
+    pub fn ahead(&self, samples: u32) -> f64 {
+        if samples >= self.left {
+            self.target
+        } else {
+            self.value + self.step * f64::from(samples)
+        }
+    }
+
     /// Move towards `target` from the current value (restarts the full length).
     pub fn set(&mut self, target: f64) {
         if target == self.target {
@@ -121,6 +135,18 @@ mod tests {
         r.jump(0.25);
         assert!(!r.is_moving());
         assert_eq!((r.value(), r.target(), r.tick()), (0.25, 0.25, 0.25));
+    }
+
+    #[test]
+    fn a_ramp_tells_where_it_will_be() {
+        let mut r = Ramp::new(1.0, 4);
+        assert_eq!((r.left(), r.ahead(0), r.ahead(9)), (0, 1.0, 1.0));
+        r.set(3.0);
+        assert_eq!(r.left(), 4);
+        let seen: Vec<f64> = (0..6).map(|n| r.ahead(n)).collect();
+        assert_eq!(seen, [1.0, 1.5, 2.0, 2.5, 3.0, 3.0]);
+        r.tick();
+        assert_eq!((r.left(), r.ahead(1)), (3, 2.0));
     }
 
     #[test]

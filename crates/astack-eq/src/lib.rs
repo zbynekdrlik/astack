@@ -249,8 +249,10 @@ struct BandState<const CH: usize> {
     coefs: Coefs,
     state: [[f64; 2]; CH],
     len: u32,
-    /// Samples since the parameters began to move.
-    step: u32,
+    /// While it moves: samples until the next design, and what the output's
+    /// weights m0, m1 and m2 change by in each of them.
+    next_design: u32,
+    glide: [f64; 3],
     /// The filter this one takes over from, as long as it fades out.
     old: Option<(Coefs, [[f64; 2]; CH])>,
     /// How much of this filter is heard while the old one fades out.
@@ -296,7 +298,8 @@ impl<const CH: usize> BandState<CH> {
             coefs: design(&b, fs),
             state: [[0.0; 2]; CH],
             len,
-            step: 0,
+            next_design: 0,
+            glide: [0.0; 3],
             old: None,
             fade: Ramp::new(1.0, len),
             next: None,
@@ -330,9 +333,6 @@ impl<const CH: usize> BandState<CH> {
             self.restart(b, fs);
         } else if same_form(&b, &self.target) {
             self.target = b;
-            if !self.moving() {
-                self.step = 0;
-            }
             self.freq.set(freq_key(&b));
             self.gain.set(gain_key(&b));
             self.bw.set(bw_key(&b));
@@ -351,31 +351,50 @@ impl<const CH: usize> BandState<CH> {
         self.freq.is_moving() || self.gain.is_moving() || self.bw.is_moving()
     }
 
+    /// Takes the design of where the band will be at the next design. Its
+    /// weights of the output are reached by then, in equal steps: at once they
+    /// would be heard as a click.
+    fn aim(&mut self, fs: f64) {
+        let left = self.freq.left().max(self.gain.left()).max(self.bw.left());
+        let samples = left.min(DESIGN_EVERY);
+        let aim = design(
+            &Band {
+                freq_hz: self.freq.ahead(samples).exp2(),
+                gain_lin: if is_notch(&self.target) {
+                    0.0
+                } else {
+                    10f64.powf(self.gain.ahead(samples) / 20.0)
+                },
+                bw_oct: self.bw.ahead(samples).exp2(),
+                ..self.target
+            },
+            fs,
+        );
+        let Coefs { m0, m1, m2, .. } = self.coefs;
+        self.next_design = samples;
+        self.glide = [aim.m0 - m0, aim.m1 - m1, aim.m2 - m2].map(|way| way / f64::from(samples));
+        self.coefs = Coefs { m0, m1, m2, ..aim };
+    }
+
     /// Advance the ramps one sample; redesign the filter every
     /// [`DESIGN_EVERY`] samples while it moves, and at the target at the end.
     fn advance(&mut self, fs: f64) {
         self.wet.tick();
         if self.moving() {
-            let f = self.freq.tick();
-            let db = self.gain.tick();
-            let bw = self.bw.tick();
-            self.step = self.step.wrapping_add(1);
-            if !self.moving() {
+            if self.next_design == 0 {
+                self.aim(fs);
+            }
+            self.next_design -= 1;
+            self.freq.tick();
+            self.gain.tick();
+            self.bw.tick();
+            if self.moving() {
+                let [m0, m1, m2] = self.glide;
+                self.coefs.m0 += m0;
+                self.coefs.m1 += m1;
+                self.coefs.m2 += m2;
+            } else {
                 self.coefs = design(&self.target, fs);
-            } else if self.step.is_multiple_of(DESIGN_EVERY) {
-                self.coefs = design(
-                    &Band {
-                        freq_hz: f.exp2(),
-                        gain_lin: if is_notch(&self.target) {
-                            0.0
-                        } else {
-                            10f64.powf(db / 20.0)
-                        },
-                        bw_oct: bw.exp2(),
-                        ..self.target
-                    },
-                    fs,
-                );
             }
         }
         if self.old.is_some() {
@@ -839,43 +858,30 @@ mod tests {
         assert_eq!(eq.bands[2].coefs, design(&to.bands[2], SR));
     }
 
+    /// What `n` more samples find the filter's corner at.
+    fn corner_after(eq: &mut Equalizer<1>, n: usize) -> f64 {
+        eq.process([&mut vec![0.0; n]]);
+        eq.bands[2].coefs.g
+    }
+
     #[test]
     fn a_moving_band_is_redesigned_every_16_samples() {
-        let from = single(band(BandKind::Peak, 1000.0, 1.0, 1.0));
-        let to = single(band(BandKind::Peak, 4000.0, 4.0, 0.5));
-        let mut eq = Equalizer::<1>::new(&from, SR);
-        eq.set(&to);
-        let start = eq.bands[2].coefs;
-        let mut run = |n: usize| {
-            let mut x = vec![0.0; n];
-            eq.process([&mut x]);
-            eq.bands[2].coefs
-        };
-        assert_eq!(run(15), start, "no redesign before the 16th sample");
-        let first = run(1);
-        assert_ne!(first, start);
-        assert_eq!(run(15), first);
-        assert_ne!(run(1), first);
-        // A set with unchanged targets keeps the redesign phase.
-        let mut eq = Equalizer::<1>::new(&from, SR);
-        eq.set(&to);
-        let mut x = vec![0.0; 10];
-        eq.process([&mut x]);
-        eq.set(&to);
-        let mut y = vec![0.0; 6];
-        eq.process([&mut y]);
-        assert_ne!(eq.bands[2].coefs, start, "redesigned at sample 16");
-        // A new target on the way keeps it too: sample 32 is the next one.
-        let other = single(band(BandKind::Peak, 2000.0, 2.0, 1.0));
-        let mut z = vec![0.0; 5];
-        eq.process([&mut z]);
-        eq.set(&other);
-        let before = eq.bands[2].coefs;
-        let mut z = vec![0.0; 10];
-        eq.process([&mut z]);
-        assert_eq!(eq.bands[2].coefs, before);
-        eq.process([&mut [0.0]]);
-        assert_ne!(eq.bands[2].coefs, before);
+        let at = |hz| single(band(BandKind::Peak, hz, 2.0, 1.0));
+        let mut eq = Equalizer::<1>::new(&at(1000.0), SR);
+        eq.set(&at(4000.0));
+        // From the first sample on it is where the band is after the 16th.
+        let first = corner_after(&mut eq, 1);
+        let hz = 1000.0 * 4f64.powf(16.0 / RAMP as f64);
+        assert!((first - design(&at(hz).bands[2], SR).g).abs() < 1e-12);
+        assert_eq!(corner_after(&mut eq, 15), first);
+        let second = corner_after(&mut eq, 1);
+        assert!(second > first);
+        // Neither the same target nor another one puts off the next design.
+        eq.set(&at(4000.0));
+        assert_eq!(corner_after(&mut eq, 5), second);
+        eq.set(&at(2000.0));
+        assert_eq!(corner_after(&mut eq, 10), second);
+        assert!(corner_after(&mut eq, 1) > second);
         assert_eq!(DESIGN_EVERY, 16);
     }
 
@@ -886,13 +892,47 @@ mod tests {
         let mut eq = Equalizer::<1>::new(&at(1000.0), 44_100.0);
         for hz in [2000.0, 3000.0] {
             eq.set(&at(hz));
-            let start = eq.bands[2].coefs;
-            eq.process([&mut [0.0; 15]]);
-            assert_eq!(eq.bands[2].coefs, start, "to {hz} Hz");
-            eq.process([&mut [0.0]]);
-            assert_ne!(eq.bands[2].coefs, start, "to {hz} Hz");
-            eq.process([&mut vec![0.0; 882 - 16]]);
+            let first = corner_after(&mut eq, 1);
+            assert_eq!(corner_after(&mut eq, 15), first, "to {hz} Hz");
+            assert_ne!(corner_after(&mut eq, 1), first, "to {hz} Hz");
+            let last = corner_after(&mut eq, 882 - 17 - 1);
+            assert!((last - design(&at(hz).bands[2], 44_100.0).g).abs() < 1e-12);
+            assert!(eq.bands[2].moving());
+            corner_after(&mut eq, 1);
             assert!(!eq.bands[2].moving());
+            assert_eq!(eq.bands[2].coefs, design(&at(hz).bands[2], 44_100.0));
+        }
+    }
+
+    #[test]
+    fn the_weights_of_the_output_go_there_in_even_steps() {
+        let to = band(BandKind::HighShelf, 3000.0, 3.0, 2.0);
+        let mut eq = Equalizer::<1>::new(
+            &single(Band {
+                gain_lin: 0.5,
+                ..to
+            }),
+            SR,
+        );
+        eq.set(&single(to));
+        let mut weights = |n: usize| {
+            eq.process([&mut vec![0.0; n]]);
+            let c = eq.bands[4].coefs;
+            [c.m0, c.m1, c.m2]
+        };
+        let (a, b, c) = (weights(16), weights(8), weights(8));
+        let gain = 0.5 * 6f64.powf(32.0 / RAMP as f64);
+        let want = design(
+            &Band {
+                gain_lin: gain,
+                ..to
+            },
+            SR,
+        );
+        for (i, want) in [want.m0, want.m1, want.m2].into_iter().enumerate() {
+            assert!((c[i] - want).abs() < 1e-12, "m{i}: {} not {want}", c[i]);
+            assert!((b[i] - (a[i] + c[i]) / 2.0).abs() < 1e-12, "m{i}");
+            assert!(a[i] != c[i], "m{i} stands still");
         }
     }
 
@@ -1038,7 +1078,7 @@ mod tests {
             ] {
                 for (from_db, to_db) in [(-24.0, 12.0), (12.0, -24.0), (-12.0, 12.0)] {
                     let at = |db: f64| single(band(kind, hz, 10f64.powf(db / 20.0), 2.0));
-                    let rate = (to_db - from_db as f64).abs() / len as f64 * LN_10 / 20.0;
+                    let rate = f64::abs(to_db - from_db) / len as f64 * LN_10 / 20.0;
                     let most = 4.0 * (TAU * sound / fs + rate);
                     for phase in 0..8 {
                         let start = 4 * len + phase * (fs / sound / 8.0) as usize;

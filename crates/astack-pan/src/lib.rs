@@ -16,4 +16,7 @@
 )]
 
 pub mod constant_power;
+mod gain;
 pub mod reaper;
+
+pub use gain::{Law, StereoGain, mono_downmix};
