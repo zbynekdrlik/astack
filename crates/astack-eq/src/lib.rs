@@ -446,7 +446,8 @@ impl<const CH: usize> Equalizer<CH> {
 
     /// New targets; they ramp over 20 ms. A band of another kind, and a bell
     /// that goes to gain 0 or leaves it, fades in while the old one fades out;
-    /// one more such change waits for the end of that. Invalid bands and a non-finite or
+    /// one more such change waits for the end of that. A tone whose phase the two
+    /// turn against each other gets quieter for some milliseconds. Invalid bands and a non-finite or
     /// negative global gain are ignored (false).
     pub fn set(&mut self, params: &EqParams) -> bool {
         let mut ok = true;

@@ -7,9 +7,11 @@ Each release says here whether the sound of a part changed and what an applicati
 The sound of `astack-eq` changes at its edges, nowhere else (#4). Settings that move in blocks of whole 16 samples, keep the kinds of their bands and stay above -30 dB sound bit for bit as before.
 
 - A steep shelf deeper than about -30 dB no longer overshoots by more than 1.25 dB, and below -43 dB it no longer rings for ever.
-- Another kind of band, and a bell that goes to gain 0 or leaves it, fades from the old filter to the new one over 20 ms. It clicked or muted the sound before.
+- Another kind of band, and a bell that goes to gain 0 or leaves it, fades from the old filter to the new one over 20 ms. It clicked or muted the sound before. Where the two filters turn the phase of a tone against each other, the tone gets quieter in the middle of the fade: in 40 of 10,416 changes that were tried by more than 6 dB, for some milliseconds.
 - A notch (a bell at gain 0) that moves stays a notch on its way.
 - Settings that come more often than every 16 samples are heard at once, not only when they stop.
+
+Not mended yet: a low shelf that moves by some 24 dB in one go clicks (#6), as before.
 
 Nothing to do for an application.
 
