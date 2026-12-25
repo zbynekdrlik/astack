@@ -5,6 +5,21 @@
 
 use core::f64::consts::{FRAC_PI_4, SQRT_2};
 
+use crate::Law;
+
+/// The law as [`crate::StereoGain`] takes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConstantPower;
+
+impl Law for ConstantPower {
+    fn gains(pan: f64) -> (f64, f64) {
+        gains(pan)
+    }
+}
+
+/// A smoothed gain pair on this law.
+pub type StereoGain = crate::StereoGain<ConstantPower>;
+
 /// The gains (left, right) for `pan` from -1 (left) to 1 (right). Clamped; not
 /// a number is the middle.
 #[must_use]
@@ -51,6 +66,23 @@ mod tests {
             let mirrored = gains(-at);
             assert!((mirrored.0 - right).abs() < 1e-12 && (mirrored.1 - left).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn a_mix_moves_over_from_reaper_and_sounds_the_same() {
+        for (volume, pan) in [(0.8, -1.0), (0.5, 0.3), (1.2, 0.0), (0.7, 1.0)] {
+            let old = reaper::StereoGain::new(48_000.0, volume, false, pan).tick();
+            let moved = volume * reaper::to_constant_power(pan);
+            let new = StereoGain::new(48_000.0, moved, false, pan).tick();
+            assert!((old.0 - new.0).abs() < 1e-12 && (old.1 - new.1).abs() < 1e-12);
+        }
+        let mut gain = StereoGain::new(1000.0, 1.0, false, 0.0);
+        gain.set(0.5, false, 1.0);
+        for _ in 0..10 {
+            gain.tick();
+        }
+        let (left, right) = gains(1.0);
+        assert_eq!(gain.steady(), Some((0.5 * left, 0.5 * right)));
     }
 
     #[test]
