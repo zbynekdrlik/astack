@@ -8,7 +8,7 @@ The first parts, taken over from iemmixer's `iem-dsp`. The sound is the same: on
 
 - `astack-core`: ramps, peak meters, the guard against broken samples
 - `astack-eq`: the equaliser that sounds as ReaEQ, and its response curve
-- `astack-pan`: REAPER's pan law and mono downmix
+- `astack-pan`: `constant_power`, the law for anything new, which smixer has as Ableton Live's; `reaper`, the law of iemmixer, and its mono downmix. Both put a sound in the same place. `reaper::to_constant_power` gives the factor by which a stored volume moves to the first law without a change that is heard
 
 Only settings that are no number are treated otherwise: a volume that is not finite no longer reaches the sound of `StereoGain`, and `response_db` leaves out what the equaliser does not take.
 

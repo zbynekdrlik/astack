@@ -1,6 +1,6 @@
 [package]
 name = "astack-pan"
-description = "Pan laws, measured"
+description = "Pan laws: constant power, and REAPER's as measured"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

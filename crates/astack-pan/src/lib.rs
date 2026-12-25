@@ -1,5 +1,6 @@
-//! Pan laws. Each is the measured or published law of one program, under its
-//! name, because mixes were made on it.
+//! Pan laws. [`constant_power`] is the one to use. [`reaper`] is there for mixes
+//! made on it; it puts a sound in the same place, only its volume differs, and
+//! [`reaper::to_constant_power`] says by how much.
 //!
 //! Nothing here allocates, locks, waits or can panic.
 
@@ -14,4 +15,5 @@
     )
 )]
 
+pub mod constant_power;
 pub mod reaper;

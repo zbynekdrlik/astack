@@ -6,7 +6,7 @@ Shared Rust parts for sound: processing, plug-in hosting, running trained networ
 |---|---|
 | `astack-core` | Ramps, peak meters, the guard against broken samples |
 | `astack-eq` | An equaliser that sounds as REAPER's ReaEQ, and its response curve |
-| `astack-pan` | Pan laws, measured |
+| `astack-pan` | Pan: constant power, and REAPER's law for mixes made on it |
 
 Take a part by the tag of a release; the others do not come with it:
 

@@ -65,6 +65,14 @@ pub fn gains(p: f64) -> (f64, f64) {
     )
 }
 
+/// What a volume tuned on this law at pan `p` is multiplied by, so that
+/// [`crate::constant_power`] gives the same sound there: 1 in the middle, 3 dB
+/// less at a side.
+pub fn to_constant_power(p: f64) -> f64 {
+    let p = if p.is_nan() { 0.0 } else { p };
+    magnitude(p.clamp(-1.0, 1.0).abs()) / SQRT_2
+}
+
 /// Gain pair of a send or track: v·(1 − m)·gains(p).
 pub fn send_gains(vol: f64, muted: bool, pan: f64) -> (f64, f64) {
     if muted {
