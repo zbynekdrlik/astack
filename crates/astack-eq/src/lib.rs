@@ -175,8 +175,9 @@ fn design(b: &Band, fs: f64) -> Coefs {
             let a = gain.max(SHELF_GAIN_MIN).sqrt();
             let s = (1.0 / (bw * bw)).min(SHELF_SLOPE_MAX);
             let k = ((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0)
-                .max(SHELF_DAMPING_MIN * SHELF_DAMPING_MIN)
-                .sqrt();
+                .max(0.0)
+                .sqrt()
+                .max(SHELF_DAMPING_MIN);
             if b.kind == BandKind::LowShelf {
                 svf(g / a.sqrt(), k, 1.0, k * (a - 1.0), a * a - 1.0)
             } else {
@@ -329,9 +330,7 @@ impl<const CH: usize> BandState<CH> {
             self.restart(b, fs);
         } else if same_form(&b, &self.target) {
             self.target = b;
-            let keys = (freq_key(&b), gain_key(&b), bw_key(&b));
-            let new = keys != (self.freq.target(), self.gain.target(), self.bw.target());
-            if new && !self.moving() {
+            if !self.moving() {
                 self.step = 0;
             }
             self.freq.set(freq_key(&b));
@@ -875,6 +874,23 @@ mod tests {
         eq.process([&mut [0.0]]);
         assert_ne!(eq.bands[2].coefs, before);
         assert_eq!(DESIGN_EVERY, 16);
+    }
+
+    #[test]
+    fn each_ramp_from_rest_counts_from_its_own_start() {
+        // At 44.1 kHz a ramp is 882 samples, not a whole number of designs.
+        let at = |hz| single(band(BandKind::Peak, hz, 2.0, 1.0));
+        let mut eq = Equalizer::<1>::new(&at(1000.0), 44_100.0);
+        for hz in [2000.0, 3000.0] {
+            eq.set(&at(hz));
+            let start = eq.bands[2].coefs;
+            eq.process([&mut [0.0; 15]]);
+            assert_eq!(eq.bands[2].coefs, start, "to {hz} Hz");
+            eq.process([&mut [0.0]]);
+            assert_ne!(eq.bands[2].coefs, start, "to {hz} Hz");
+            eq.process([&mut vec![0.0; 882 - 16]]);
+            assert!(!eq.bands[2].moving());
+        }
     }
 
     #[test]
