@@ -40,6 +40,10 @@ pub const GAIN_MAX: f64 = 4.0;
 pub const SHELF_GAIN_MIN: f64 = 1e-6;
 /// RBJ shelf slope cap (`shelf_bw`: S = min(1/bw², 1.2)).
 pub const SHELF_SLOPE_MAX: f64 = 1.2;
+/// Floor of a shelf's damping. By the formula alone a steep shelf deeper than
+/// about -43 dB has none and rings for ever; at 1 it overshoots by 1.25 dB at
+/// most. The smallest that was measured is 1.26 (-12 dB).
+const SHELF_DAMPING_MIN: f64 = 1.0;
 /// Floor of the gain ramp in dB (gain 0 is −∞ dB).
 const RAMP_DB_MIN: f64 = -120.0;
 /// While a band moves, its filter is redesigned every this many samples and
@@ -170,7 +174,10 @@ fn design(b: &Band, fs: f64) -> Coefs {
         BandKind::LowShelf | BandKind::HighShelf => {
             let a = gain.max(SHELF_GAIN_MIN).sqrt();
             let s = (1.0 / (bw * bw)).min(SHELF_SLOPE_MAX);
-            let k = ((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0).max(0.0).sqrt();
+            let k = ((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0)
+                .max(0.0)
+                .sqrt()
+                .max(SHELF_DAMPING_MIN);
             if b.kind == BandKind::LowShelf {
                 svf(g / a.sqrt(), k, 1.0, k * (a - 1.0), a * a - 1.0)
             } else {
@@ -242,8 +249,24 @@ struct BandState<const CH: usize> {
     coefs: Coefs,
     state: [[f64; 2]; CH],
     len: u32,
-    /// Samples since the current parameter ramp started.
+    /// Samples since the parameters began to move.
     step: u32,
+    /// The filter this one takes over from, as long as it fades out.
+    old: Option<(Coefs, [[f64; 2]; CH])>,
+    /// How much of this filter is heard while the old one fades out.
+    fade: Ramp,
+    /// A band of yet another form, which waits for the end of the fade.
+    next: Option<Band>,
+}
+
+/// A bell at gain 0. Its design is not where that of a bell goes to.
+fn is_notch(b: &Band) -> bool {
+    b.kind == BandKind::Peak && b.gain_lin <= 0.0
+}
+
+/// Whether the filter of one can glide to that of the other.
+fn same_form(a: &Band, b: &Band) -> bool {
+    a.kind == b.kind && is_notch(a) == is_notch(b)
 }
 
 fn freq_key(b: &Band) -> f64 {
@@ -274,7 +297,26 @@ impl<const CH: usize> BandState<CH> {
             state: [[0.0; 2]; CH],
             len,
             step: 0,
+            old: None,
+            fade: Ramp::new(1.0, len),
+            next: None,
         }
+    }
+
+    /// Starts as `b` from nothing, at the present share of the sound.
+    fn restart(&mut self, b: Band, fs: f64) {
+        let wet = self.wet;
+        *self = Self::new(b, fs, self.len);
+        self.wet = wet;
+    }
+
+    /// Fades from the filter as it is now to that of `b`.
+    fn take_over(&mut self, b: Band, fs: f64) {
+        let old = (self.coefs, self.state);
+        self.restart(b, fs);
+        self.old = Some(old);
+        self.fade = Ramp::new(0.0, self.len);
+        self.fade.set(1.0);
     }
 
     fn bypassed(&self) -> bool {
@@ -282,15 +324,13 @@ impl<const CH: usize> BandState<CH> {
     }
 
     fn set(&mut self, b: Band, fs: f64) {
-        if b.kind != self.target.kind || self.bypassed() {
-            let wet = self.wet;
-            *self = Self::new(b, fs, self.len);
+        self.next = None;
+        if self.bypassed() {
             // A bypassed band re-enters from zero state through the crossfade.
-            self.wet = wet;
-        } else {
+            self.restart(b, fs);
+        } else if same_form(&b, &self.target) {
             self.target = b;
-            let keys = (freq_key(&b), gain_key(&b), bw_key(&b));
-            if keys != (self.freq.target(), self.gain.target(), self.bw.target()) {
+            if !self.moving() {
                 self.step = 0;
             }
             self.freq.set(freq_key(&b));
@@ -299,6 +339,10 @@ impl<const CH: usize> BandState<CH> {
             if !self.moving() {
                 self.coefs = design(&b, fs);
             }
+        } else if self.old.is_some() {
+            self.next = Some(b);
+        } else {
+            self.take_over(b, fs);
         }
         self.wet.set(if b.enabled { 1.0 } else { 0.0 });
     }
@@ -322,7 +366,11 @@ impl<const CH: usize> BandState<CH> {
                 self.coefs = design(
                     &Band {
                         freq_hz: f.exp2(),
-                        gain_lin: 10f64.powf(db / 20.0),
+                        gain_lin: if is_notch(&self.target) {
+                            0.0
+                        } else {
+                            10f64.powf(db / 20.0)
+                        },
                         bw_oct: bw.exp2(),
                         ..self.target
                     },
@@ -330,8 +378,21 @@ impl<const CH: usize> BandState<CH> {
                 );
             }
         }
+        if self.old.is_some() {
+            self.fade.tick();
+            if !self.fade.is_moving() {
+                self.old = None;
+                if let Some(b) = self.next.take() {
+                    self.take_over(b, fs);
+                }
+            }
+        }
         if self.bypassed() {
             self.state = [[0.0; 2]; CH];
+            self.old = None;
+            if let Some(b) = self.next.take() {
+                self.restart(b, fs);
+            }
         }
     }
 
@@ -343,7 +404,13 @@ impl<const CH: usize> BandState<CH> {
         let Some(s) = self.state.get_mut(ch) else {
             return x;
         };
-        let y = self.coefs.tick(s, x);
+        let mut y = self.coefs.tick(s, x);
+        if let Some((coefs, states)) = &mut self.old
+            && let Some(s) = states.get_mut(ch)
+        {
+            let was = coefs.tick(s, x);
+            y = was + self.fade.value() * (y - was);
+        }
         if wet == 1.0 { y } else { x + wet * (y - x) }
     }
 }
@@ -377,7 +444,9 @@ impl<const CH: usize> Equalizer<CH> {
         }
     }
 
-    /// New targets; they ramp over 20 ms. Invalid bands and a non-finite or
+    /// New targets; they ramp over 20 ms. A band of another kind, and a bell
+    /// that goes to gain 0 or leaves it, fades in while the old one fades out;
+    /// one more such change waits for the end of that. Invalid bands and a non-finite or
     /// negative global gain are ignored (false).
     pub fn set(&mut self, params: &EqParams) -> bool {
         let mut ok = true;
@@ -399,7 +468,7 @@ impl<const CH: usize> Equalizer<CH> {
     /// The current targets.
     pub fn params(&self) -> EqParams {
         EqParams {
-            bands: self.bands.map(|b| b.target),
+            bands: self.bands.map(|b| b.next.unwrap_or(b.target)),
             global_gain: self.global.target(),
         }
     }
@@ -417,6 +486,9 @@ impl<const CH: usize> Equalizer<CH> {
     pub fn reset(&mut self) {
         for b in &mut self.bands {
             b.state = [[0.0; 2]; CH];
+            if let Some((_, state)) = &mut b.old {
+                *state = [[0.0; 2]; CH];
+            }
         }
     }
 
@@ -790,14 +862,35 @@ mod tests {
         let mut y = vec![0.0; 6];
         eq.process([&mut y]);
         assert_ne!(eq.bands[2].coefs, start, "redesigned at sample 16");
-        // A new target restarts the count.
+        // A new target on the way keeps it too: sample 32 is the next one.
         let other = single(band(BandKind::Peak, 2000.0, 2.0, 1.0));
+        let mut z = vec![0.0; 5];
+        eq.process([&mut z]);
         eq.set(&other);
         let before = eq.bands[2].coefs;
-        let mut z = vec![0.0; 15];
+        let mut z = vec![0.0; 10];
         eq.process([&mut z]);
         assert_eq!(eq.bands[2].coefs, before);
+        eq.process([&mut [0.0]]);
+        assert_ne!(eq.bands[2].coefs, before);
         assert_eq!(DESIGN_EVERY, 16);
+    }
+
+    #[test]
+    fn each_ramp_from_rest_counts_from_its_own_start() {
+        // At 44.1 kHz a ramp is 882 samples, not a whole number of designs.
+        let at = |hz| single(band(BandKind::Peak, hz, 2.0, 1.0));
+        let mut eq = Equalizer::<1>::new(&at(1000.0), 44_100.0);
+        for hz in [2000.0, 3000.0] {
+            eq.set(&at(hz));
+            let start = eq.bands[2].coefs;
+            eq.process([&mut [0.0; 15]]);
+            assert_eq!(eq.bands[2].coefs, start, "to {hz} Hz");
+            eq.process([&mut [0.0]]);
+            assert_ne!(eq.bands[2].coefs, start, "to {hz} Hz");
+            eq.process([&mut vec![0.0; 882 - 16]]);
+            assert!(!eq.bands[2].moving());
+        }
     }
 
     #[test]
@@ -845,10 +938,10 @@ mod tests {
 
     #[test]
     fn a_change_below_the_ramp_floor_applies_at_once() {
-        // −140 dB and gain 0 (a notch) share the −120 dB ramp key: nothing
-        // ramps, so the new design must be taken immediately.
+        // -140 and -160 dB share the -120 dB ramp key: nothing ramps, so the
+        // new design must be taken immediately.
         let from = single(band(BandKind::Peak, 1000.0, 1e-7, 1.0));
-        let to = single(band(BandKind::Peak, 1000.0, 0.0, 1.0));
+        let to = single(band(BandKind::Peak, 1000.0, 1e-8, 1.0));
         let mut eq = Equalizer::<1>::new(&from, SR);
         assert!(eq.set(&to));
         assert!(!eq.bands[2].moving());
@@ -858,6 +951,146 @@ mod tests {
         x[0] = 1.0;
         eq.process([&mut x]);
         assert_eq!(x, impulse_response(&to, SR, 64));
+    }
+
+    fn sine(hz: f64, n: usize) -> Vec<f64> {
+        (0..n).map(|i| (TAU * hz * i as f64 / SR).sin()).collect()
+    }
+
+    fn peak(x: &[f64]) -> f64 {
+        x.iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    /// The largest step from one sample to the next.
+    fn largest_step(x: &[f64]) -> f64 {
+        x.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+    }
+
+    #[test]
+    fn a_deep_shelf_falls_silent_and_hardly_overshoots() {
+        for kind in [BandKind::LowShelf, BandKind::HighShelf] {
+            for gain in [0.03, 0.005, 1e-5, 0.0] {
+                let p = single(band(kind, 1000.0, gain, 0.5));
+                let h = impulse_response(&p, SR, 96_000);
+                assert!(peak(&h[48_000..]) < 1e-9, "{kind:?} at {gain} rings");
+                for f in (20..10_000).step_by(20) {
+                    let db = response_db(&p, SR, f64::from(f));
+                    assert!(db < 1.3, "{kind:?} at {gain}: {db} dB at {f} Hz");
+                }
+            }
+        }
+        // At what was measured, and as deep as -30 dB, nothing holds it back.
+        let steepest = design(&band(BandKind::LowShelf, 1000.0, 0.0316, 0.5), SR);
+        assert!(steepest.k > 1.01 && steepest.k < 1.02, "{}", steepest.k);
+        assert_eq!(
+            design(&band(BandKind::LowShelf, 1000.0, 0.01, 0.5), SR).k,
+            1.0
+        );
+    }
+
+    #[test]
+    fn a_notch_that_comes_moves_or_goes_leaves_the_rest_alone() {
+        let notch = |hz| single(band(BandKind::Peak, hz, 0.0, 1.0));
+        let bell = single(band(BandKind::Peak, 1000.0, 1.0, 1.0));
+        for (from, to) in [
+            (notch(1000.0), notch(1100.0)),
+            (bell, notch(1000.0)),
+            (notch(1000.0), bell),
+        ] {
+            let mut x = sine(12_000.0, 3 * RAMP);
+            let mut eq = Equalizer::<1>::new(&from, SR);
+            eq.process([&mut x[..RAMP]]);
+            eq.set(&to);
+            eq.process([&mut x[RAMP..]]);
+            for part in x[RAMP / 2..].chunks(96) {
+                assert!(peak(part) > 0.9, "{from:?} to {to:?}: {}", peak(part));
+            }
+        }
+    }
+
+    #[test]
+    fn settings_that_never_rest_are_heard_all_the_same() {
+        let gain = |g| single(band(BandKind::Peak, 1000.0, g, 1.0));
+        let mut eq = Equalizer::<1>::new(&gain(1.0), SR);
+        let mut x = sine(1000.0, 48_000);
+        for (i, block) in x.chunks_mut(5).enumerate() {
+            eq.set(&gain(1.0 + 3.0 * i as f64 / 9_600.0));
+            eq.process([block]);
+        }
+        // Half of the way is a gain of 2.5; the ramp is a little behind.
+        let half = peak(&x[23_900..24_100]);
+        assert!((2.3..2.5).contains(&half), "{half}");
+    }
+
+    #[test]
+    fn another_kind_fades_in_without_a_click() {
+        let low = single(band(BandKind::LowShelf, 200.0, 4.0, 1.0));
+        let put = |b: Band| {
+            let mut p = low;
+            p.bands[1] = b;
+            p
+        };
+        let bell = put(band(BandKind::Peak, 1000.0, 1.5, 1.0));
+        let cut = put(band(BandKind::HighPass, 300.0, 1.0, 2.0));
+        let mut eq = Equalizer::<1>::new(&low, SR);
+        let mut x = sine(50.0, 9 * RAMP);
+        let (before, rest) = x.split_at_mut(4 * RAMP + 300);
+        eq.process([before]);
+        let moves = largest_step(&before[RAMP..]);
+        // The second change comes in the middle of the first one's fade.
+        eq.set(&bell);
+        eq.process([&mut rest[..RAMP / 2]]);
+        eq.set(&cut);
+        assert_eq!(eq.params(), cut);
+        eq.process([&mut rest[RAMP / 2..RAMP]]);
+        assert_eq!(eq.bands[1].target, cut.bands[1], "it began at the end");
+        eq.process([&mut rest[RAMP..]]);
+        assert!(largest_step(&x) < 1.5 * moves, "{}", largest_step(&x));
+        // Then only the last filter works, as one that was always there.
+        assert!(eq.bands[1].old.is_none());
+        let mut fresh = sine(50.0, 9 * RAMP);
+        Equalizer::<1>::new(&cut, SR).process([&mut fresh]);
+        assert!(max_diff(&x[8 * RAMP..], &fresh[8 * RAMP..]) < 1e-6);
+    }
+
+    #[test]
+    fn a_reset_in_a_fade_forgets_both_filters() {
+        let bell = single(band(BandKind::Peak, 1000.0, 4.0, 1.0));
+        let notch = single(band(BandKind::Peak, 1000.0, 0.0, 1.0));
+        let mut eq = Equalizer::<2>::new(&bell, SR);
+        eq.set(&notch);
+        let (mut l, mut r) = (sine(1000.0, 500), sine(300.0, 500));
+        eq.process([&mut l, &mut r]);
+        eq.reset();
+        let (mut l, mut r) = ([0.0; 100], [0.0; 100]);
+        eq.process([&mut l, &mut r]);
+        assert_eq!((l, r), ([0.0; 100], [0.0; 100]));
+    }
+
+    #[test]
+    fn a_change_of_kind_that_is_taken_back_does_not_come() {
+        let bell = |hz| single(band(BandKind::Peak, hz, 2.0, 1.0));
+        let mut shelf = bell(1000.0);
+        shelf.bands[2].kind = BandKind::HighShelf;
+        let mut eq = Equalizer::<1>::new(&bell(1000.0), SR);
+        eq.set(&shelf);
+        eq.set(&bell(1000.0));
+        eq.set(&shelf);
+        eq.process([&mut vec![0.0; 2 * RAMP]]);
+        assert_eq!(eq.params(), shelf);
+        assert_eq!(eq.bands[2].target, shelf.bands[2]);
+        // Switched off while a kind waits, the band comes back as that kind.
+        let mut off = bell(1000.0);
+        eq.set(&off);
+        off.bands[2] = shelf.bands[2];
+        off.bands[2].enabled = false;
+        eq.set(&bell(500.0));
+        eq.process([&mut [0.0]]);
+        eq.set(&off);
+        eq.process([&mut vec![0.0; 2 * RAMP]]);
+        assert_eq!(eq.params(), off);
+        assert_eq!(eq.bands[2].target, off.bands[2]);
+        assert!(eq.is_identity());
     }
 
     #[test]
