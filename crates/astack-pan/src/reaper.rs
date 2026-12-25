@@ -225,6 +225,21 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_that_is_no_number_never_reaches_the_sound() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(StereoGain::new(1000.0, bad, false, 0.0).tick(), (0.0, 0.0));
+            let mut g = StereoGain::new(1000.0, 0.5, false, -1.0);
+            g.set(bad, false, 1.0);
+            assert_eq!(g.steady(), Some((0.5, 0.0)), "{bad}: the gains stay");
+            g.set(bad, true, 1.0);
+            for _ in 0..5 {
+                g.tick();
+            }
+            assert_eq!(g.steady(), Some((0.0, 0.0)), "{bad}: mute still works");
+        }
+    }
+
+    #[test]
     fn mono_downmix_is_half_the_panned_sum() {
         assert_eq!(mono_downmix(0.5, 0.25, 1.0, 2.0), 0.5);
         assert_eq!(mono_downmix(1.0, 0.0, 0.5, 9.0), 0.25);

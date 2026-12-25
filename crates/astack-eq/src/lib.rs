@@ -730,6 +730,17 @@ mod tests {
     }
 
     #[test]
+    fn the_curve_leaves_out_what_the_equaliser_does_not_take() {
+        for bad in [f64::NAN, f64::INFINITY, -1.0] {
+            let mut p = single(band(BandKind::Peak, 1000.0, bad, 1.0));
+            p.global_gain = bad;
+            assert_eq!(response_db(&p, SR, 1000.0), 0.0, "{bad}");
+            let heard = Equalizer::<1>::new(&p, SR).params();
+            assert_eq!(response_db(&heard, SR, 1000.0), 0.0, "{bad}");
+        }
+    }
+
+    #[test]
     fn a_change_ramps_over_20_ms_and_lands_on_the_exact_design() {
         let from = single(band(BandKind::Peak, 1000.0, 1.0, 1.0));
         let to = single(band(BandKind::Peak, 4000.0, 4.0, 0.5));
