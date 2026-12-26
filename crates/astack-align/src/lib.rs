@@ -21,6 +21,8 @@
 //! - When the same sound comes by two ways, over the air and by crosstalk, or
 //!   straight and by a strong echo, the clearer one is told. That need not be
 //!   the louder or the earlier one.
+//! - A broadband noise that is the same in both inputs and only some 25 dB softer
+//!   than the voice hides the voice, and an offset of 0 may be told.
 //! - A loop that repeats itself exactly, with an offset beyond the range looked
 //!   for, is found where it repeats.
 //! - Two people who speak in turn before two microphones have an offset each, and
