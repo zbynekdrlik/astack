@@ -299,6 +299,32 @@ mod tests {
     }
 
     #[test]
+    fn a_tone_counts_for_a_tenth_of_its_height_to_both_sides() {
+        const RATE: u32 = 48_000;
+        let correlator = Correlator::new(RATE as usize, 480, RATE);
+        let mut state = 1_u64;
+        let samples = (0..RATE).map(|n| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let noise = (state >> 11) as f64 / (1_u64 << 52) as f64 - 1.0;
+            noise * 0.1 + (std::f64::consts::TAU * 4_000.0 * f64::from(n) / f64::from(RATE)).sin()
+        });
+        let spectrum = correlator.flat(samples.collect()).unwrap();
+        let power = |hz: f64| {
+            let bin = (hz * 65_536.0 / f64::from(RATE)) as usize;
+            let bins = &spectrum[bin - 30..bin + 30];
+            bins.iter().map(Complex::norm_sqr).sum::<f64>() / 60.0
+        };
+        for near in [3_700.0, 4_300.0] {
+            assert!(power(near) < 0.05, "{near}: {}", power(near));
+        }
+        for far in [3_500.0, 4_600.0] {
+            assert!(power(far) > 0.5, "{far}: {}", power(far));
+        }
+    }
+
+    #[test]
     fn a_best_place_stands_out_from_the_next_and_from_all() {
         assert!(stands_out(14.0, 10.0, 2.0));
         assert!(!stands_out(13.9, 1.0, 2.0));
