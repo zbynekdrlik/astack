@@ -10,27 +10,88 @@ checksum = "55ca83137a482d61d916ceb1eba52a684f98004f18e0cafea230fe5579c178a3"
 
 [[package]]
 name = "astack-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "assert_no_alloc",
 ]
 
 [[package]]
-name = "astack-eq"
-version = "0.3.0"
+name = "astack-delay"
+version = "0.4.0"
+dependencies = [
+ "assert_no_alloc",
+]
+
+[[package]]
+name = "astack-dynamics"
+version = "0.4.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "astack-eq"
+version = "0.4.0"
+dependencies = [
+ "assert_no_alloc",
+ "astack-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "astack-loudness"
+version = "0.4.0"
+dependencies = [
+ "assert_no_alloc",
+ "astack-core",
+ "ebur128",
  "serde_json",
 ]
 
 [[package]]
 name = "astack-pan"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
  "serde_json",
+]
+
+[[package]]
+name = "bitflags"
+version = "1.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
+
+[[package]]
+name = "dasp_frame"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a3937f5fe2135702897535c8d4a5553f8b116f76c1529088797f2eee7c5cd6"
+dependencies = [
+ "dasp_sample",
+]
+
+[[package]]
+name = "dasp_sample"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
+
+[[package]]
+name = "ebur128"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4cc730f4c2c61221890fbec2ccc3dd645e93a5e83d67c4ccd3552d90f513149"
+dependencies = [
+ "bitflags",
+ "dasp_frame",
+ "dasp_sample",
+ "smallvec",
 ]
 
 [[package]]
@@ -70,6 +131,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -104,6 +166,12 @@ dependencies = [
  "serde_core",
  "zmij",
 ]
+
+[[package]]
+name = "smallvec"
+version = "1.16.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "syn"

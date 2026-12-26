@@ -4,6 +4,8 @@ Measured on REAPER 7.65 (offline renders) for iemmixer, taken over from its `gol
 
 `eq-<rate>.f64` holds impulse responses of ReaEQ, `f64` little-endian. `index.json` maps file and case to the offset (in numbers, not bytes), the length and the settings.
 
+`settings.json` is of another origin: the curves in dB that smixer's `sx-dsp` of the tag v0.11.0 gave on 26.12.2026 for single bands set by Hz, dB and Q, when those settings came here.
+
 ## Formulas
 
 - Bell, low cut: RBJ biquads with alpha = sin(w0) * sinh(ln2/2 * bw * k), k = w0/sin(w0) for w0 <= pi/2, else pi/2.

@@ -1,6 +1,6 @@
 [package]
 name = "astack-core"
-description = "Ramps, peak meters and the guard against broken samples, for the sound thread"
+description = "The trait of a processor, ramps, peak meters and the guard against broken samples, for the sound thread"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
