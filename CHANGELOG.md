@@ -6,7 +6,9 @@ Each release says here whether the sound of a part changed and what an applicati
 
 No sound changes. New is the second of our own parts for mastering (#8).
 
-- `astack-leveller`: `Leveller`, an `Insert` that brings the passages of a programme to one loudness. It hears them half a second ahead, so it goes down before a loud entry; in a pause it stays where it is. It adds 500 ms of delay. Settings: the target in LUFS and how far it may go, in dB.
+- `astack-leveller`: `Leveller`, an `Insert` that brings the passages of a programme to one loudness. It hears them half a second ahead, so it goes down before a loud entry, and it leaves a single clap or drum to the limiter. It adds 500 ms of delay. Settings: the target in LUFS and how far it may go, in dB.
+- Up to -50 LUFS is a pause for it, and its gain stays. Louder sound 20 LU under the programme is believed after 15 seconds, 10 LU under it after 4: a room of -45 LUFS comes up when nobody speaks for longer than that.
+- `astack-loudness`: `LoudnessWindow::without_hits`, the loudness of 400 ms without a single hit.
 - `astack-core`: `Ahead`, the wait of a look-ahead, which was inside `astack-dynamics`.
 
 What to do: nothing. It belongs on a submaster, in front of the limiter. It cannot tell a quiet prayer from a microphone that is too low: how far it may go is what limits a wrong guess.

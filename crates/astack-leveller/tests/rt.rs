@@ -34,17 +34,18 @@ fn the_leveller_does_not_allocate() {
         ..settings
     };
     let mut leveller = Leveller::new(&settings, 48_000).unwrap();
-    let (mut l, mut r) = (vec![0.0; 48_000], vec![0.0; 48_000]);
+    let (mut l, mut r) = (vec![0.0; 240_000], vec![0.0; 240_000]);
     allocation_free(|| {
-        for on in [true, false, true] {
+        // Five seconds each, so it learns louder, softer and much softer sound.
+        for (on, high) in [(true, 0.9), (false, 0.5), (true, 0.05), (true, 0.9)] {
             assert!(leveller.set(&settings, on).is_ok() && leveller.set(&wrong, on).is_err());
             for (k, (l, r)) in l.iter_mut().zip(&mut r).enumerate() {
-                *l = if k / 24 % 2 == 0 { 0.9 } else { -0.9 };
+                *l = if k / 24 % 2 == 0 { high } else { -high };
                 *r = -*l;
             }
             leveller.process([&mut l, &mut r], [&[], &[]]);
-            leveller.restart();
         }
+        leveller.restart();
         assert!(leveller.change_db() < -1.0);
     });
 }
