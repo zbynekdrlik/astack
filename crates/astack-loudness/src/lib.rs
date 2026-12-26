@@ -196,7 +196,7 @@ impl LoudnessWindow {
 
     /// Over the last 400 ms, in LUFS, as it is without a single hit: a clap, a
     /// drum or a broken sample, of 150 ms at most, adds less than 1 LU to what goes
-    /// on around it. Steady sound is as loud as [`LoudnessWindow::momentary`]
+    /// on around it. Steady sound from 40 Hz on is as loud as [`LoudnessWindow::momentary`]
     /// says. Before the first sound there was silence, which is minus infinity.
     #[must_use]
     pub fn without_hits(&self) -> f64 {

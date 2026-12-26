@@ -1,10 +1,14 @@
 //! Brings speech, a soft song and a full band to one loudness.
 //!
 //! It hears the sound half a second before it is heard, so it goes down before
-//! a loud entry and not in it. Inside a passage it hardly moves. A single hit,
-//! a clap or a drum, is left to the limiter; hits that come again are part of
-//! the programme. Single words with seconds between them come out about 3 dB too
-//! loud in a room that is heard.
+//! a loud entry and not in it. An entry of mere drums is caught in part only;
+//! the limiter behind it carries the rest for some three seconds.
+//!
+//! In an even passage it hardly moves. A single short hit, a clap or a drum, is
+//! left to the limiter; hits that come again are part of the programme. So two
+//! loud claps within three seconds, or a shout, lower the soft speech after
+//! them for some seconds. Single words with seconds between them come out 3 dB
+//! too loud in a room that is heard, and very short ones 6 dB.
 //!
 //! In a pause, up to -50 LUFS, it stays where it is. What is louder than that
 //! and 10 LU softer than the programme is believed after about 7 seconds, and
@@ -70,6 +74,11 @@ const LOUDER: (f64, f64) = (2.0, 4.0);
 const SOFTER: (f64, f64) = (4.0, 2.0);
 /// So many LU over the target are part of every programme.
 const LIVELY: f64 = 4.0;
+/// And so many with the hits in it. One clap stays under it, an entry of drums
+/// does not.
+const HITS: f64 = 10.0;
+/// Nothing is louder than this, in LUFS, but a broken sample.
+const LOUDEST: f64 = 0.0;
 
 /// What a [`Leveller`] is set to.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,8 +112,8 @@ pub struct Leveller {
     left: usize,
     /// How long the sound has been soft, in steps, pauses left out.
     soft: u32,
-    /// The last loudnesses of 400 ms, in LUFS, from the one around what is
-    /// heard now to the newest.
+    /// The last loudnesses of 400 ms, in LUFS, less what may be over the
+    /// target, from the one around what is heard now to the newest.
     louds: [f64; AROUND + 1],
     /// The energy of the last steps with sound.
     last: [f64; LAST],
@@ -164,9 +173,10 @@ impl Leveller {
 
     /// Decides from what was heard up to now and what comes.
     fn decide(&mut self) {
-        push(&mut self.louds, self.window.without_hits());
-        let coming = self.louds.into_iter().fold(f64::NEG_INFINITY, f64::max);
         let newest = self.window.momentary().unwrap_or(f64::NEG_INFINITY);
+        let much = (self.window.without_hits() - LIVELY).max(newest.min(LOUDEST) - HITS);
+        push(&mut self.louds, much);
+        let coming = self.louds.into_iter().fold(f64::NEG_INFINITY, f64::max);
         if !is_pause(newest) {
             push(&mut self.last, 10_f64.powf(newest / 10.0));
             let louder = loudness(&self.last) - self.programme;
@@ -180,7 +190,7 @@ impl Leveller {
             most_db,
         } = self.settings;
         let slow = (target_lufs - self.programme).clamp(-most_db, most_db);
-        let quick = (coming + slow - target_lufs - LIVELY).max(0.0);
+        let quick = (coming + slow - target_lufs).max(0.0);
         let decided = if self.on { slow - quick } else { 0.0 };
         push(&mut self.decided, decided);
         self.gain
@@ -467,6 +477,7 @@ mod tests {
             (0.7, (-90.0, 0.5), 2.0),
             (0.7, (-90.0, 3.0), 2.0),
             (0.7, (-45.0, 3.0), 4.0),
+            (0.4, (-45.0, 3.0), 7.0),
             (1.5, (-90.0, 3.0), 1.5),
             (1.5, (-45.0, 3.0), 1.5),
             (4.0, (-38.0, 3.0), 1.5),
@@ -481,7 +492,7 @@ mod tests {
     #[test]
     fn a_single_hit_is_left_to_the_limiter() {
         let one = 1.0 / SECOND as f64;
-        for (high, long) in [(0.5, 0.02), (1.0, 0.1), (1.0, 0.14), (1e6, one)] {
+        for (high, long) in [(0.3, 0.02), (0.2, 0.05), (0.15, 0.14), (0.1, one)] {
             for late in [0, 20, 40, 60] {
                 let mut sound = tone(-30.0, 40.0);
                 let hit = sound.iter_mut().skip(30 * SECOND + late);
@@ -494,6 +505,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_strong_hit_or_a_broken_sample_is_over_in_a_second() {
+        let one = 1.0 / SECOND as f64;
+        for (high, long, least) in [(1.0, 0.14, -6.0), (1e6, one, -10.5)] {
+            let mut sound = tone(-30.0, 40.0);
+            let hit = sound.iter_mut().skip(30 * SECOND);
+            for (k, x) in hit.take((long * SECOND as f64) as usize).enumerate() {
+                *x = high * (TAU * 1_000.0 * (k as f64 + 0.5) / SECOND as f64).sin();
+            }
+            let heard = changes(&mut leveller(), &sound);
+            let deepest = heard[2_900..].iter().copied().fold(9.0, f64::min);
+            assert!((least..least + 2.0).contains(&deepest), "{high}: {deepest}");
+            for change in &heard[3_100..] {
+                near(*change, 10.0, 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_of_drums_is_caught_in_part() {
+        let mut sound = tone(-30.0, 30.0);
+        for _ in 0..20 {
+            sound.extend(tone(-3.0, 0.05));
+            sound.extend(tone(-60.0, 0.45));
+        }
+        let heard = changes(&mut leveller(), &sound);
+        // -3 in an eighth of the 400 ms are -12: 10 over the target are let
+        // through, and it goes from +10 to +2. Then it learns.
+        near(heard[3_010], 2.0, 0.5);
+        near(heard[3_900], -8.0, 1.5);
     }
 
     #[test]
@@ -512,7 +555,7 @@ mod tests {
 
     #[test]
     fn hits_that_come_again_are_the_programme() {
-        for every in [0.25, 0.5, 1.0] {
+        for (every, right) in [(0.25, -0.4), (0.5, -1.1), (1.0, -3.4)] {
             // The same mean as a tone at the target, in hits of 40 ms.
             let hit = tone(-20.0 + 10.0 * (every / 0.04_f64).log10(), 0.04);
             let mut one = hit;
@@ -521,7 +564,7 @@ mod tests {
             let heard = changes(&mut leveller(), &sound);
             for change in &heard[2_000..3_900] {
                 // 400 ms with one hit in them are louder than the mean.
-                assert!((-5.0..0.5).contains(change), "{every}: {change}");
+                near(*change, right, 0.6);
             }
         }
     }
