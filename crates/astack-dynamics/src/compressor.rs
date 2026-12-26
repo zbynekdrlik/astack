@@ -321,6 +321,45 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_sample_lets_no_peak_through_the_wall() {
+        for broken in [f64::INFINITY, f64::NAN] {
+            for at in [499, 501] {
+                let mut compressor = Compressor::new(&wall(), RATE).unwrap();
+                let mut left = vec![0.1; 2_000];
+                left[500] = 1.0;
+                left[at] = broken;
+                let mut right = left.clone();
+                compressor.process([&mut left, &mut right], [&[], &[]]);
+                let peak = left[500 + 960];
+                assert!((db(peak) + 10.5).abs() < 0.01, "{broken} at {at}: {peak}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_knee_stops_it() {
+        for knee_db in [-1.0, f64::NAN] {
+            let strange = CompressorSettings {
+                knee_db,
+                ..settings()
+            };
+            assert_eq!(strange.reduction_db(-20.0), 0.0);
+        }
+        // The way from the smallest number to nothing goes a little too far.
+        let smallest = CompressorSettings {
+            knee_db: 7e-321,
+            ..settings()
+        };
+        let mut compressor = Compressor::new(&smallest, 48_000).unwrap();
+        let none = CompressorSettings {
+            knee_db: 0.0,
+            ..settings()
+        };
+        compressor.set(&none, true).unwrap();
+        run(&mut compressor, 1.0, 1_000);
+    }
+
+    #[test]
     fn settings_out_of_range_are_refused() {
         assert!(settings().check().is_ok() && wall().check().is_ok());
         type Change = fn(&mut CompressorSettings);

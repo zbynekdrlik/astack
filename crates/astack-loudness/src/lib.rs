@@ -310,8 +310,8 @@ mod tests {
     #[test]
     fn a_broken_sample_counts_as_silence() {
         let (left, right) = sound(48_000, 4 * 48_000);
-        for broken in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let after = |sample: f32| {
+        for broken in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, -1e200] {
+            let after = |sample: f64| {
                 let mut window = LoudnessWindow::new(48_000);
                 window.feed(&[0.1, sample], &[sample, 0.1]);
                 window.feed(&left, &right);
