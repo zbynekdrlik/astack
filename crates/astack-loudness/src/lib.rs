@@ -30,7 +30,7 @@ const MOMENTARY: usize = 40;
 const SHORT_TERM: usize = 300;
 /// As long as this a hit lasts, in parts, and so many times the energy of the
 /// rest it may have to count as sound that goes on.
-const HIT: usize = 10;
+const HIT: usize = 16;
 const HIT_COUNTS: f64 = 2.0;
 /// At this loudness and under it there is silence, in LUFS.
 const SILENCE: f64 = -120.0;
@@ -195,7 +195,7 @@ impl LoudnessWindow {
     }
 
     /// Over the last 400 ms, in LUFS, as it is without a single hit: a clap, a
-    /// drum or a broken sample, of 100 ms at most, adds up to 3 LU to what goes
+    /// drum or a broken sample, of 150 ms at most, adds less than 1 LU to what goes
     /// on around it. Steady sound is as loud as [`LoudnessWindow::momentary`]
     /// says. Before the first sound there was silence, which is minus infinity.
     #[must_use]
@@ -257,30 +257,33 @@ mod tests {
     }
 
     #[test]
-    fn a_single_hit_adds_three_lu_at_most() {
+    fn a_single_hit_adds_less_than_one_lu() {
         let tone = |frames: usize, high: f64| -> Vec<f64> {
             let wave = |k: usize| high * (TAU * 1_000.0 * k as f64 / 48_000.0).sin();
             (0..frames).map(wave).collect()
         };
         let mut window = LoudnessWindow::new(48_000);
         assert_eq!(window.without_hits(), f64::NEG_INFINITY);
-        // Half of the 400 ms are silence yet, and half are the sound.
-        let sound = tone(9_600, 0.1);
+        // 100 ms are silence yet. Of the 300 the loudest 160 count for no more
+        // than the other 140, so 280 of 400 are there.
+        let sound = tone(14_400, 0.1);
         window.feed(&sound, &sound);
         let half = window.without_hits();
         let sound = tone(48_000, 0.1);
         window.feed(&sound, &sound);
         let steady = window.without_hits();
         assert!((steady - window.momentary().unwrap()).abs() < 1e-9);
-        assert!((steady - half - 3.01).abs() < 0.1, "{half} {steady}");
-        // 80 ms, so that what the filter lets ring falls into the 100 ms.
-        let hit = tone(3_840, 1.0);
-        window.feed(&hit, &hit);
-        let sound = tone(4_800, 0.1);
-        window.feed(&sound, &sound);
-        let added = window.without_hits() - steady;
-        assert!((1.5..3.02).contains(&added), "{added}");
-        assert!(window.momentary().unwrap() - steady > 10.0);
+        assert!((steady - half - 1.55).abs() < 0.1, "{half} {steady}");
+        // 150 ms at any place, less what the filter lets ring.
+        for late in [0, 120, 240, 360] {
+            for (frames, high) in [(48_000 + late, 0.1), (6_960, 1.0), (4_800, 0.1)] {
+                let sound = tone(frames, high);
+                window.feed(&sound, &sound);
+            }
+            let added = window.without_hits() - steady;
+            assert!((0.7..0.9).contains(&added), "{late}: {added}");
+            assert!(window.momentary().unwrap() - steady > 10.0);
+        }
         // What goes on for longer counts.
         let loud = tone(19_200, 1.0);
         window.feed(&loud, &loud);

@@ -1,12 +1,17 @@
 //! Brings speech, a soft song and a full band to one loudness.
 //!
 //! It hears the sound half a second before it is heard, so it goes down before
-//! a loud entry and not in it. Inside a passage it hardly moves, and in a pause
-//! it stays where it is, so the room does not come up: up to -50 LUFS for ever,
-//! and louder than that for 15 seconds as long as it is 20 LU under the
-//! programme, for 4 seconds at 10 LU. A single clap or drum is left to the
-//! limiter. Broken samples belong into [`astack_core::sanitize`] before they
-//! come here.
+//! a loud entry and not in it. Inside a passage it hardly moves. A single hit,
+//! a clap or a drum, is left to the limiter; hits that come again are part of
+//! the programme. Single words with seconds between them come out about 3 dB too
+//! loud in a room that is heard.
+//!
+//! In a pause, up to -50 LUFS, it stays where it is. What is louder than that
+//! and 10 LU softer than the programme is believed after about 7 seconds, and
+//! 20 LU softer after about 18, at the beginning of a programme after about 11:
+//! so long the room does not come up, and so long a soft voice after a loud
+//! band waits. A slow fade-out is partly undone. Broken samples belong into
+//! [`astack_core::sanitize`] before they come here.
 //!
 //! Processing allocates nothing, locks nothing, waits for nothing and cannot
 //! panic.
@@ -39,9 +44,15 @@ const AROUND: usize = 30;
 const SPREAD: usize = 20;
 /// Up to this loudness there is a pause, in LUFS.
 const PAUSE: f64 = -50.0;
-/// The programme is learned from so many steps of sound, pauses left out. What
-/// is ten times softer (10 LU) than the loudest of them is a gap between words.
-const LAST: usize = 200;
+/// The programme is learned from so many steps of sound, pauses left out.
+const LAST: usize = 300;
+/// In so many of them a single hit is heard, as each looks back 400 ms. The
+/// loudest count for so many times the energy of the rest at most. Hits that
+/// come again are in the rest too, and count in full.
+const HIT: usize = 60;
+const HIT_COUNTS: f64 = 2.0;
+/// What is ten times softer (10 LU) than the loudest of the rest is a gap
+/// between words.
 const GAP: f64 = 0.1;
 /// Sound so many LU under the programme may be a tail, the room between two
 /// phrases or a prayer. It is believed when it lasts, and even softer sound
@@ -49,6 +60,8 @@ const GAP: f64 = 0.1;
 const SOFT: [(f64, f64); 2] = [(10.0, 4.0), (20.0, 15.0)];
 /// The time counts anew when the sound is back this close to the programme.
 const BACK: f64 = 5.0;
+/// So many steps of soft sound are taken to have been before the first.
+const BEGINS: u32 = 4 * STEPS;
 /// How the programme goes to another loudness: about two thirds of the way in
 /// so many seconds, and no faster than so many LU a second. Louder, softer.
 const LOUDER: (f64, f64) = (2.0, 4.0);
@@ -117,8 +130,9 @@ impl Leveller {
             window: LoudnessWindow::new(rate),
             step: step as usize,
             left: step as usize,
-            // What a programme begins with is believed at once.
-            soft: u32::MAX,
+            // A soft programme is believed from its beginning, the room before
+            // it is not.
+            soft: BEGINS,
             louds: [f64::NEG_INFINITY; AROUND + 1],
             last: [0.0; LAST],
             programme: settings.target_lufs,
@@ -149,10 +163,10 @@ impl Leveller {
     /// Decides from what was heard up to now and what comes.
     fn decide(&mut self) {
         push(&mut self.louds, self.window.without_hits());
-        let [now, ..] = self.louds;
         let coming = self.louds.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        if !is_pause(now) {
-            push(&mut self.last, 10_f64.powf(now / 10.0));
+        let newest = self.window.momentary().unwrap_or(f64::NEG_INFINITY);
+        if !is_pause(newest) {
+            push(&mut self.last, 10_f64.powf(newest / 10.0));
             let louder = loudness(&self.last) - self.programme;
             self.soft = lasts(self.soft, louder);
             if is_believed(louder, f64::from(self.soft) / f64::from(STEPS)) {
@@ -180,16 +194,28 @@ fn push<const N: usize>(row: &mut [f64; N], value: f64) {
     }
 }
 
-/// The loudness of a row of energies without its gaps, in LUFS.
-fn loudness(row: &[f64]) -> f64 {
-    let gap = GAP * row.iter().copied().fold(0.0, f64::max);
-    let (sum, count) = row
-        .iter()
-        .filter(|energy| **energy > gap)
-        .fold((0.0, 0.0), |(sum, count), energy| {
-            (sum + energy, count + 1.0)
-        });
-    10.0 * (sum / count).log10()
+/// The loudness of the last steps without a single hit and without gaps, in
+/// LUFS.
+fn loudness(last: &[f64; LAST]) -> f64 {
+    let mut row = *last;
+    row.sort_unstable_by(f64::total_cmp);
+    let (rest, loudest) = row.split_at(LAST - HIT);
+    let gap = GAP * rest.last().copied().unwrap_or(0.0);
+    let sum_up = |row: &[f64], most: f64| {
+        row.iter()
+            .filter(|energy| **energy > gap)
+            .fold((0.0, 0.0), |(sum, count), energy| {
+                (sum + energy.min(most), count + 1.0)
+            })
+    };
+    let (sum, count) = sum_up(rest, f64::INFINITY);
+    if count == 0.0 {
+        // The sound has only begun.
+        let (sum, count) = sum_up(loudest, f64::INFINITY);
+        return 10.0 * (sum / count).log10();
+    }
+    let (sum_loud, count_loud) = sum_up(loudest, HIT_COUNTS * sum / count);
+    10.0 * ((sum + sum_loud) / (count + count_loud)).log10()
 }
 
 fn is_pause(loud: f64) -> bool {
@@ -371,9 +397,47 @@ mod tests {
         for (louder, speed) in speeds {
             assert_eq!(learns(louder), speed, "{louder}");
         }
-        // The gaps are left out, and what is just as soft as one may be is one.
-        near(loudness(&[1.0, 0.0, 0.1, 1.0, 0.01]), 0.0, 1e-9);
-        near(loudness(&[1.0, 0.5]), -1.249, 0.001);
+    }
+
+    /// A row with `count` steps of each energy, silent before.
+    fn row(parts: &[(usize, f64)]) -> [f64; LAST] {
+        let mut row = [0.0; LAST];
+        let mut slots = row.iter_mut().rev();
+        for (count, energy) in parts {
+            slots.by_ref().take(*count).for_each(|slot| *slot = *energy);
+        }
+        row
+    }
+
+    #[test]
+    fn hits_and_gaps_are_not_in_the_loudness() {
+        let db = |ratio: f64| 10.0 * ratio.log10();
+        // What is just as soft as a gap may be is one.
+        near(
+            loudness(&row(&[(200, 1.0), (50, 0.1), (50, 0.01)])),
+            0.0,
+            1e-9,
+        );
+        near(
+            loudness(&row(&[(200, 1.0), (100, 0.2)])),
+            db(220.0 / 300.0),
+            1e-9,
+        );
+        // A hit counts twice the rest, and one step more is no single hit.
+        near(
+            loudness(&row(&[(60, 1e9), (240, 1.0)])),
+            db(360.0 / 300.0),
+            1e-9,
+        );
+        near(loudness(&row(&[(61, 1e3), (239, 1.0)])), 30.0, 1e-9);
+        near(
+            loudness(&row(&[(60, 1.5), (240, 1.0)])),
+            db(330.0 / 300.0),
+            1e-9,
+        );
+        // The sound has only begun.
+        near(loudness(&row(&[(1, 0.5)])), db(0.5), 1e-9);
+        near(loudness(&row(&[(60, 0.5)])), db(0.5), 1e-9);
     }
 
     #[test]
@@ -383,47 +447,93 @@ mod tests {
             sound.extend(tone(to, 40.0));
             changes(&mut leveller(), &sound)[3_000 + 100 * seconds]
         };
-        near(after(-22.0, -18.0, 3), -1.0, 0.5);
-        near(after(-18.0, -22.0, 3), -0.7, 0.3);
-        near(after(-18.0, -22.0, 20), 2.0, 0.1);
+        // Of 4 LU, after three seconds: more than a half up, a third down.
+        near(after(-22.0, -18.0, 3), -0.4, 0.2);
+        near(after(-18.0, -22.0, 3), -0.8, 0.2);
+        near(after(-18.0, -22.0, 20), 2.0, 0.15);
         // 14 LU softer: it waits, and then it goes.
         near(after(-14.0, -28.0, 4), -6.0, 0.5);
-        // Six seconds until it goes, three at 2 LU a second until 8 are left,
+        // Some six seconds until it goes, three at 2 LU a second until 8 are left,
         // and six in which these get to 8 / e^1.5.
         near(after(-14.0, -28.0, 15), 6.2, 0.3);
     }
 
     #[test]
     fn speech_with_gaps_stays_where_it_is() {
-        for (phrase, gap) in [
-            (0.7, (-90.0, 0.5)),
-            (1.5, (-90.0, 3.0)),
-            (1.5, (-45.0, 3.0)),
-            (4.0, (-38.0, 3.0)),
+        // A word alone in three seconds is half a hit, and gets the most.
+        for (phrase, gap, most) in [
+            (0.7, (-90.0, 0.5), 2.0),
+            (0.7, (-90.0, 3.0), 2.0),
+            (0.7, (-45.0, 3.0), 4.0),
+            (1.5, (-90.0, 3.0), 1.5),
+            (1.5, (-45.0, 3.0), 1.5),
+            (4.0, (-38.0, 3.0), 1.5),
         ] {
             let heard = changes(&mut leveller(), &phrases(-20.0, phrase, gap, 12));
             for change in &heard[500..] {
-                assert!((-0.2..1.6).contains(change), "{phrase} {gap:?}: {change}");
+                assert!((-0.2..most).contains(change), "{phrase} {gap:?}: {change}");
             }
         }
     }
 
     #[test]
     fn a_single_hit_is_left_to_the_limiter() {
-        for (high, long) in [(0.5, 0.02), (1.0, 0.1), (1e6, 1.0 / SECOND as f64)] {
-            let mut sound = tone(-30.0, 40.0);
-            for x in sound
-                .iter_mut()
-                .skip(30 * SECOND)
-                .take((long * SECOND as f64) as usize)
-            {
-                *x = high;
-            }
-            let heard = changes(&mut leveller(), &sound);
-            for change in &heard[2_900..] {
-                near(*change, 10.0, 1.0);
+        let one = 1.0 / SECOND as f64;
+        for (high, long) in [(0.5, 0.02), (1.0, 0.1), (1.0, 0.14), (1e6, one)] {
+            for late in [0, 20, 40, 60] {
+                let mut sound = tone(-30.0, 40.0);
+                let hit = sound.iter_mut().skip(30 * SECOND + late);
+                for (k, x) in hit.take((long * SECOND as f64) as usize).enumerate() {
+                    *x = high * (TAU * 1_000.0 * (k as f64 + 0.5) / SECOND as f64).sin();
+                }
+                let heard = changes(&mut leveller(), &sound);
+                for change in &heard[2_900..] {
+                    near(*change, 10.0, 1.0);
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_hit_that_rings_is_forgotten_after_it() {
+        let mut sound = tone(-30.0, 40.0);
+        for (k, x) in sound.iter_mut().skip(30 * SECOND).take(SECOND).enumerate() {
+            let t = k as f64 / SECOND as f64;
+            *x += (-t / 0.1).exp() * (TAU * 1_000.0 * t).sin();
+        }
+        let heard = changes(&mut leveller(), &sound);
+        for change in &heard[3_100..] {
+            // All but a rest of one dB.
+            near(*change, 10.0, 1.5);
+        }
+    }
+
+    #[test]
+    fn hits_that_come_again_are_the_programme() {
+        for every in [0.25, 0.5, 1.0] {
+            // The same mean as a tone at the target, in hits of 40 ms.
+            let hit = tone(-20.0 + 10.0 * (every / 0.04_f64).log10(), 0.04);
+            let mut one = hit;
+            one.resize((every * SECOND as f64) as usize, 0.0);
+            let sound = one.repeat((40.0 / every) as usize);
+            let heard = changes(&mut leveller(), &sound);
+            for change in &heard[2_000..3_900] {
+                // 400 ms with one hit in them are louder than the mean.
+                assert!((-5.0..0.5).contains(change), "{every}: {change}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_room_before_the_first_word_does_not_come_up_at_once() {
+        for room in [-49.0, -45.0] {
+            let heard = changes(&mut leveller(), &tone(room, 30.0));
+            assert_eq!(heard[1_000], 0.0);
+            near(heard[2_900], 10.0, 0.1);
+        }
+        // A soft programme is not made to wait.
+        let heard = changes(&mut leveller(), &tone(-35.0, 30.0));
+        assert!(heard[500] > 7.0, "{}", heard[500]);
     }
 
     #[test]
