@@ -403,6 +403,17 @@ mod tests {
     }
 
     #[test]
+    fn a_line_at_a_very_low_rate_works() {
+        let mut line = Delay::new(999, 10, 8);
+        line.set_wait(2);
+        let (mut left, mut right) = ([0.5; 8], [0.5; 8]);
+        line.process(0, [&mut left, &mut right]);
+        // There is no whole millisecond to fade in for, but for a frame.
+        assert_eq!(left, [0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5]);
+        assert_eq!(left, right);
+    }
+
+    #[test]
     fn the_end_of_all_time_is_no_reason_to_stop() {
         let mut line = waiting(1000, 0);
         for start in [u64::MAX - 200, u64::MAX - 72, u64::MAX] {

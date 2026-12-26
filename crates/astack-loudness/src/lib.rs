@@ -303,6 +303,21 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_sample_counts_as_silence() {
+        let (left, right) = sound(48_000, 4 * 48_000);
+        for broken in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let after = |sample: f32| {
+                let mut window = LoudnessWindow::new(48_000);
+                window.feed(&[0.1, sample], &[sample, 0.1]);
+                window.feed(&left, &right);
+                window.short_term()
+            };
+            assert!(after(0.0).is_some());
+            assert_eq!(after(broken), after(0.0));
+        }
+    }
+
+    #[test]
     fn silence_has_no_loudness() {
         let mut window = LoudnessWindow::new(48_000);
         window.feed(&[0.0; 200_000], &[0.0; 200_000]);

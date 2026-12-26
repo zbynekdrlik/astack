@@ -197,6 +197,15 @@ mod tests {
     }
 
     #[test]
+    fn a_ceiling_under_zero_is_silence() {
+        for ceiling in [-1.0, f64::NEG_INFINITY, f64::NAN] {
+            let mut limiter = Limiter::new(RATE, ceiling, 10);
+            let (left, _) = run(&mut limiter, &[1e-200; 100], 100);
+            assert!(left.iter().all(|x| *x == 0.0), "{ceiling}: {left:?}");
+        }
+    }
+
+    #[test]
     fn it_forgets_the_sound_that_waits() {
         let mut limiter = Limiter::new(RATE, 1.0, AHEAD);
         run(&mut limiter, &[0.5; 300], 128);

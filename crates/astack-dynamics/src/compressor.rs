@@ -307,6 +307,20 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_sample_does_not_silence_it_for_good() {
+        for broken in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let mut compressor = Compressor::new(&wall(), RATE).unwrap();
+            run(&mut compressor, 0.1, 2_000);
+            compressor.process([&mut [broken], &mut [broken]], [&[], &[]]);
+            // Until it has gone out.
+            let (mut left, mut right) = ([0.1; 960], [0.1; 960]);
+            compressor.process([&mut left, &mut right], [&[], &[]]);
+            let out = run(&mut compressor, 0.1, 2_000);
+            assert!((out[1_999] + 20.5).abs() < 1e-9, "{broken}: {}", out[1_999]);
+        }
+    }
+
+    #[test]
     fn settings_out_of_range_are_refused() {
         assert!(settings().check().is_ok() && wall().check().is_ok());
         type Change = fn(&mut CompressorSettings);
