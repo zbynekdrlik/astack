@@ -4,8 +4,8 @@ use astack_core::TruePeak;
 
 use crate::dynamics::{Ahead, Lowest, Pole, frames};
 
-/// The gain is down this long before a peak begins to be heard. It also holds
-/// it from one half wave of a bass of 50 Hz to the next, which would be
+/// The gain begins to go down this long before a peak and is down when the peak
+/// is heard. That also holds it from one half wave of a bass of 50 Hz to the next, which would be
 /// distorted otherwise.
 const AHEAD_MS: f64 = 10.0;
 /// After a peak the level goes back to what is limited all the time.
@@ -20,13 +20,22 @@ const FORGOTTEN_MS: f64 = 600.0;
 /// The steps a loss of level is counted in. Whole steps add up exactly, so the
 /// gain comes back to exactly one, however long the limiter has run.
 const STEPS: f64 = (1_u64 << 30) as f64;
+/// The most the level goes down, in nepers: less than one step is left then.
+const MOST: f64 = 21.0;
+/// A way is done when less than half of one part in so many of a neper is left,
+/// which nobody hears.
+const FINEST: f64 = 1e5;
 
 /// Keeps a programme under a ceiling, between its samples too, as a codec or a
-/// converter will make them. Between the samples it is exact to 0.2 dB.
+/// converter will make them. It is exact to 0.2 dB
+/// between the samples for sound up to 20 kHz. What lies close to half the rate,
+/// and a burst of 20 kHz at 44.1 kHz, can get up to about 1 dB over it there.
 ///
 /// It is made to work all the time: a short peak is over at once, and dense
 /// music stays at one level instead of pumping. Both sides get the same gain.
-/// What is under the ceiling comes out as it went in, bit for bit.
+/// What is under the ceiling comes out as it went in, bit for bit, also after
+/// it was limited: nearly so after some seconds, to the last bit within half a
+/// minute.
 pub struct TruePeakLimiter {
     ceiling: f64,
     peaks: TruePeak,
@@ -49,8 +58,8 @@ impl TruePeakLimiter {
         Self {
             ceiling: ceiling.max(f64::MIN_POSITIVE),
             before: 0.0,
-            down: Pole::new(0.0, PEAK_MS, rate, 0.0, 1e9),
-            steady: Pole::new(BELIEVED_MS, FORGOTTEN_MS, rate, 0.0, 1e9),
+            down: Pole::new(0.0, PEAK_MS, rate, 0.0, FINEST),
+            steady: Pole::new(BELIEVED_MS, FORGOTTEN_MS, rate, 0.0, FINEST),
             ahead: Ahead::new(peaks.latency() + 2 * half),
             peaks,
             lowest: Lowest::new(2 * half + 1),
@@ -64,7 +73,8 @@ impl TruePeakLimiter {
         self.ahead.frames()
     }
 
-    /// Forgets the sound that waits.
+    /// Forgets the sound that waits. The level it has come to stays and goes
+    /// back as always.
     pub fn restart(&mut self) {
         self.ahead.clear();
         self.peaks.restart();
@@ -91,7 +101,7 @@ impl TruePeakLimiter {
 
     /// Takes the newest level; gives the gain of the frame that is heard.
     fn gain(&mut self, level: f64) -> f64 {
-        let over = (level / self.ceiling).ln().max(0.0);
+        let over = (level / self.ceiling).ln().clamp(0.0, MOST);
         let steady = self.steady.towards(self.down.at() * STEADY);
         let down = self.down.towards(over.max(steady));
         let asked = if down == 0.0 { 1.0 } else { (-down).exp() };
@@ -317,7 +327,7 @@ mod tests {
 
     #[test]
     fn the_level_goes_down_before_a_peak_and_comes_back_whole() {
-        let mut sound = vec![0.5; 2_400_000];
+        let mut sound = vec![0.5; 48_000 * 30];
         sound[10_000] = 3.0;
         let mut limiter = TruePeakLimiter::new(RATE, 1.0);
         let out = run(&mut limiter, &sound, 128);
@@ -351,9 +361,53 @@ mod tests {
     #[test]
     fn a_ceiling_that_is_none_lets_nothing_through() {
         for ceiling in [0.0, -1.0, f64::NAN] {
-            let mut limiter = TruePeakLimiter::new(RATE, ceiling);
-            let out = run(&mut limiter, &[0.5; 3_000], 100);
-            assert!(highest(&out) < 1e-8, "{ceiling}: {}", highest(&out));
+            for level in [0.5, 10.0, 1e6] {
+                let mut limiter = TruePeakLimiter::new(RATE, ceiling);
+                let out = run(&mut limiter, &[level; 3_000], 100);
+                assert!(highest(&out) < 1e-8 * level, "{ceiling}: {}", highest(&out));
+            }
+        }
+    }
+
+    #[test]
+    fn a_broken_sample_does_not_switch_it_off() {
+        for broken in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e300] {
+            let mut limiter = TruePeakLimiter::new(RATE, 1.0);
+            let (mut left, mut right) = ([0.5; 1_000], [0.5; 1_000]);
+            left[500] = broken;
+            limiter.process([&mut left, &mut right]);
+            let mut out = vec![2.0; 48_000 * 40];
+            let mut other = out.clone();
+            for (l, r) in out.chunks_mut(128).zip(other.chunks_mut(128)) {
+                limiter.process([l, r]);
+            }
+            let after = &out[2_000..];
+            assert!(highest(after) <= 1.0 + 1e-9, "{broken}: {}", highest(after));
+            assert!((out[48_000 * 39] - 1.0).abs() < 1e-3, "{broken}");
+        }
+    }
+
+    #[test]
+    fn at_every_rate_it_holds_what_one_can_hear() {
+        for rate in [44_100, 48_000, 96_000, 192_000_u32] {
+            // Sixty tones up to 20 kHz.
+            let mut chance = noise(u64::from(rate)).map(|x| 0.5 + 0.5 * x);
+            let tones: Vec<(f64, f64)> = (0..60)
+                .filter_map(|_| Some((20_000.0 * chance.next()?, chance.next()?)))
+                .collect();
+            let sound: Vec<f64> = (0..6_000)
+                .map(|k| {
+                    let at = f64::from(k) / f64::from(rate);
+                    tones
+                        .iter()
+                        .map(|(hz, turn)| (TAU * (hz * at + turn)).sin())
+                        .sum()
+                })
+                .collect();
+            let out = run(&mut TruePeakLimiter::new(rate, 1.0), &sound, 128);
+            // Without the ends, which are cut and so have sound over 20 kHz.
+            let high = between(&out[300..5_700]);
+            assert!((0.98..1.0233).contains(&high), "{rate}: {high}");
         }
     }
 }

@@ -6,7 +6,7 @@ Each release says here whether the sound of a part changed and what an applicati
 
 No sound changes. New is the first of our own parts for mastering (#8).
 
-- `astack-dynamics`: `TruePeakLimiter`, for the end of a programme. It may work all the time, keeps the sound under its ceiling between the samples too (to 0.2 dB), and adds 10.5 ms of delay at 48 kHz and 10.25 ms at 96 kHz. How much it limits is set by the level in front of it.
+- `astack-dynamics`: `TruePeakLimiter`, for the end of a programme. It may work all the time, keeps the sound under its ceiling between the samples too (to 0.2 dB for sound up to 20 kHz), and adds 10.5 ms of delay at 48 kHz and 10.25 ms at 96 kHz. How much it limits is set by the level in front of it.
 - `astack-core`: `TruePeak`, the detector behind it, also for a meter.
 - `Limiter` stays as it is: it is the safety net that does nothing in normal use.
 

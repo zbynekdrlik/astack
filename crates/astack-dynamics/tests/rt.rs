@@ -57,13 +57,14 @@ fn the_devices_do_not_allocate() {
     let mut d = TruePeakLimiter::new(48_000, 0.5);
     let (mut l, mut r) = (vec![0.9; 4096], vec![-0.2; 4096]);
     let key = vec![0.4; 4096];
+    let (mut loud_l, mut loud_r) = (vec![9.0; 16_384], vec![-9.0; 16_384]);
     allocation_free(|| {
         for on in [true, false, true] {
             assert!(a.set(&compressor, on).is_ok() && a.set(&wrong, on).is_err());
             assert!(b.set(&gate, on).is_ok());
             a.process([&mut l, &mut r], [&[], &[]]);
             b.process([&mut l, &mut r], [&key, &key]);
-            assert!(d.process([&mut l, &mut r]) <= 1.0);
+            assert!(d.process([&mut loud_l, &mut loud_r]) < 1.0);
             assert!(c.process([&mut l, &mut r]) <= 1.0);
             assert!(a.take_lowest() <= 1.0 && b.take_lowest() <= 1.0);
             a.restart();

@@ -2,8 +2,8 @@
 
 use core::f64::consts::PI;
 
-/// The sound is looked at so often a second at least: at 352.8 kHz a tone of
-/// 20 kHz is seen 0.14 dB too low at most.
+/// The sound is looked at so often a second at least: at 352.8 kHz the peak of a
+/// tone of 20 kHz is missed by 0.14 dB at most.
 const FINEST: u32 = 352_800;
 /// The samples on each side that a point between two samples is made of.
 const SIDE: usize = 24;
@@ -12,7 +12,9 @@ const TAPS: usize = 2 * SIDE;
 const KAISER: f64 = 10.0;
 
 /// Finds the peaks of a stereo sound as a converter or a codec would make
-/// them, which are up to some dB over the highest sample.
+/// them, which are up to some dB over the highest sample. For sound up to
+/// 20 kHz it is exact to 0.2 dB; what lies closer to half the rate, and a short
+/// burst of 20 kHz at 44.1 kHz, it sees too low.
 ///
 /// It gives them [`TruePeak::latency`] frames late.
 pub struct TruePeak {
