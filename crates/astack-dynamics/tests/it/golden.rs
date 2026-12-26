@@ -23,6 +23,12 @@ struct Goldens {
     limiter: Vec<Limit>,
 }
 
+/// The compressor with a look-ahead, as it lets go since 0.5.0.
+#[derive(Deserialize)]
+struct LookAhead {
+    compressor: Vec<Case<CompressorSettings>>,
+}
+
 #[derive(Deserialize)]
 struct Case<S> {
     name: String,
@@ -63,6 +69,8 @@ fn check(name: &str, heard: &[f64], every: usize, wanted: &[f64]) {
 fn the_sound_stays_what_it_was() {
     let text = include_str!("../../goldens/dynamics.json");
     let goldens: Goldens = serde_json::from_str(text).unwrap();
+    let text = include_str!("../../goldens/look-ahead.json");
+    let look_ahead: LookAhead = serde_json::from_str(text).unwrap();
     let (rate, at, every) = (goldens.rate, goldens.change_at, goldens.every);
     let input = [1, 2].map(|seed| sound(goldens.frames, seed));
     // Its loud parts fall on others of the sound.
@@ -78,7 +86,21 @@ fn the_sound_stays_what_it_was() {
     };
     assert_eq!((goldens.compressor.len(), goldens.gate.len()), (4, 4));
     assert_eq!(goldens.limiter.len(), 2);
-    for case in &goldens.compressor {
+    // Until 0.4.0 a compressor with a look-ahead kept what a peak asked for until
+    // it was heard. These two cases hold that sound; look-ahead.json has the same
+    // settings as they sound since (#11).
+    let (kept, compressor): (Vec<_>, Vec<_>) = goldens
+        .compressor
+        .iter()
+        .partition(|case| case.settings.look_ahead_ms > 0.0);
+    assert_eq!((kept.len(), look_ahead.compressor.len()), (2, 2));
+    for (old, new) in kept.iter().zip(&look_ahead.compressor) {
+        assert_eq!(
+            (&old.name, old.settings, old.then),
+            (&new.name, new.settings, new.then)
+        );
+    }
+    for case in compressor.into_iter().chain(&look_ahead.compressor) {
         let mut device = Compressor::new(&case.settings, rate).unwrap();
         let left = through(&mut |sound, key, changed| {
             if changed {

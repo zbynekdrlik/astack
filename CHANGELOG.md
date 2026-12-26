@@ -2,6 +2,15 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.5.0
+
+The sound of `Compressor` changes when it has a look-ahead; without one it is bit for bit the same (#11). No other part changes.
+
+- `Compressor` lets go at once, as Ableton Live's does. Until now it kept what a peak asked for until the peak was heard. smixer measured both on the same sound beside Live: claps far over the threshold differ from Live's by -46 dB instead of -21 dB, the noise of a hall by -47 dB instead of -39 dB.
+- So a compressor with an infinite ratio is no wall that nothing passes: a short peak comes out over the threshold, with a look-ahead of 10 ms and a release of 100 ms by a tenth of its reduction (1 dB of 10), and by more when it is too short for the attack. Where nothing may come over a level, put a `Limiter` behind it.
+
+What to do: nothing in the code. Listen to compressors with a look-ahead; short peaks come out louder.
+
 ## 0.4.0
 
 The processing of smixer's `sx-dsp` comes here (#2). No part that was here sounds different.
