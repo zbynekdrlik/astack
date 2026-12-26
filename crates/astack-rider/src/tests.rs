@@ -276,3 +276,71 @@ fn nothing_is_allocated() {
     });
     assert_eq!(violation_count(), 0);
 }
+
+/// Sounds one after the other as an application hands them over: the loudness
+/// is that of the last three seconds, whatever sounded in them. The gain after
+/// each sound.
+fn one_after_the_other(sounds: &[(u32, Option<Kind>, f64)]) -> Vec<f64> {
+    let mut it = rider();
+    let mut last = [0.0; 3];
+    let mut sound = |&(seconds, kind, loudness): &(u32, Option<Kind>, f64)| {
+        for _ in 0..seconds {
+            last.rotate_left(1);
+            last[2] = 10_f64.powf(loudness / 10.0);
+            it.second(kind, 10.0 * (last.iter().sum::<f64>() / 3.0).log10());
+        }
+        it.gain_db()
+    };
+    sounds.iter().map(&mut sound).collect()
+}
+
+#[test]
+fn applause_or_a_song_before_the_words_does_not_count_as_words() {
+    for before in [(10, None, -8.0), (60, SONG, -12.5)] {
+        let gains = one_after_the_other(&[before, (15, TALK, -26.0)]);
+        is(gains[1], 6.0);
+    }
+    let gains = one_after_the_other(&[
+        (300, SONG, -18.0),
+        (60, TALK, -19.0),
+        (10, None, -8.0),
+        (30, SONG, -18.0),
+    ]);
+    is(gains[0], 3.0);
+    is(gains[3], 3.0);
+}
+
+#[test]
+fn a_loud_beginning_does_not_spoil_the_gain_of_music() {
+    let mut it = rider();
+    is(after(&mut it, 300, SONG, -18.0), 3.0);
+    after(&mut it, 60, TALK, -19.0);
+    after(&mut it, 5, SONG, -10.0);
+    is(after(&mut it, 20, SONG, -18.0), 3.0);
+}
+
+#[test]
+fn a_second_without_word_changes_nothing() {
+    // In a climax, and before a quiet phrase of the same speaker.
+    for (kind, loudness, then) in [(SONG, -14.0, -9.7), (TALK, -25.0, -35.0)] {
+        let gain = |gap: u32| {
+            let mut it = rider();
+            after(&mut it, 150, kind, loudness);
+            after(&mut it, 5, kind, then);
+            after(&mut it, gap, None, then);
+            after(&mut it, 12, kind, then)
+        };
+        for gap in [1, 4] {
+            assert!((gain(gap) - gain(0)).abs() < 0.5, "{}", gain(gap));
+        }
+    }
+}
+
+#[test]
+fn a_loud_song_after_a_loud_lift_goes_down_at_once() {
+    let mut it = rider();
+    is(after(&mut it, 300, SONG, -13.0), 0.0);
+    is(after(&mut it, 100, TALK, -28.0), 8.0);
+    is(after(&mut it, 1, SONG, -13.0), 7.0);
+    is(after(&mut it, 7, SONG, -13.0), 0.0);
+}
