@@ -284,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tone_opens_it_when_its_peak_is_1_4_db_over_the_threshold() {
+    fn a_tone_opens_it_when_its_peak_is_1_5_db_over_the_threshold() {
         let opens = |over_db: f64| {
             let mut gate = Gate::new(&settings(), RATE).unwrap();
             let step = core::f64::consts::TAU * 1_000.0 / f64::from(RATE);
@@ -297,7 +297,7 @@ mod tests {
             gate.process([&mut [0.0], &mut [0.0]], [&[], &[]]);
             gate.take_lowest() > 0.99
         };
-        assert!(!opens(1.3) && opens(1.5));
+        assert!(!opens(1.50) && opens(1.57));
     }
 
     #[test]
