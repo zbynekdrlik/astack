@@ -15,10 +15,10 @@
 
 use astack_core::ramp::Ramp;
 use astack_core::setting::{check, gain};
-use astack_core::{Insert, SettingError};
+use astack_core::{Ahead, Insert, SettingError};
 use serde::{Deserialize, Serialize};
 
-use crate::dynamics::{Ahead, Pole, Share, frames, glide};
+use crate::dynamics::{Pole, Share, frames, glide};
 
 /// How fast the power it goes by rises and falls: Live's, and no settings there.
 const RISES_MS: f64 = 3.0;

@@ -28,6 +28,10 @@ const PARTS_A_SECOND: usize = 100;
 /// Parts in the last 400 ms and in the last three seconds.
 const MOMENTARY: usize = 40;
 const SHORT_TERM: usize = 300;
+/// As long as this a hit lasts, in parts, and so many times the energy of the
+/// rest it may have to count as sound that goes on.
+const HIT: usize = 16;
+const HIT_COUNTS: f64 = 2.0;
 /// At this loudness and under it there is silence, in LUFS.
 const SILENCE: f64 = -120.0;
 /// From this loudness on, over 400 ms, somebody speaks or sings, in LUFS.
@@ -190,15 +194,38 @@ impl LoudnessWindow {
         (count >= SHORT_TERM / 3).then(|| self.mean(energy, count))
     }
 
+    /// Over the last 400 ms, in LUFS, as it is without a single hit: a clap, a
+    /// drum or a broken sample, of 150 ms at most, adds less than 1 LU to what goes
+    /// on around it. Steady sound from 40 Hz on is as loud as [`LoudnessWindow::momentary`]
+    /// says. Before the first sound there was silence, which is minus infinity.
+    #[must_use]
+    pub fn without_hits(&self) -> f64 {
+        let mut last = [0.0; MOMENTARY];
+        for (part, energy) in last.iter_mut().zip(self.newest()) {
+            *part = energy;
+        }
+        last.sort_unstable_by(f64::total_cmp);
+        let (rest, hit) = last.split_at(MOMENTARY - HIT);
+        let rest: f64 = rest.iter().sum();
+        let hit: f64 = hit.iter().sum();
+        let energy = (rest + hit).min(rest * HIT_COUNTS);
+        self.mean(energy, MOMENTARY)
+    }
+
+    /// The energy of the parts, the newest first.
+    fn newest(&self) -> impl Iterator<Item = f64> {
+        // The newest part stands before `at`.
+        let places = (0..SHORT_TERM).map(|k| (self.at + SHORT_TERM - 1 - k) % SHORT_TERM);
+        places.filter_map(|place| self.parts.get(place).copied())
+    }
+
     /// The loudness of `parts` parts with the energy `energy`.
     fn mean(&self, energy: f64, parts: usize) -> f64 {
         -0.691 + 10.0 * (energy / (parts * self.part) as f64).log10()
     }
 
     fn over(&self, parts: usize) -> Option<f64> {
-        // The newest part stands before `at`.
-        let newest = (0..parts).map(|k| (self.at + SHORT_TERM - 1 - k) % SHORT_TERM);
-        let energy: f64 = newest.filter_map(|place| self.parts.get(place)).sum();
+        let energy: f64 = self.newest().take(parts).sum();
         let loud = self.mean(energy, parts);
         (self.whole >= parts && loud.max(SILENCE) != SILENCE).then_some(loud)
     }
@@ -227,6 +254,40 @@ mod tests {
             )
         };
         (0..frames).map(frame).unzip()
+    }
+
+    #[test]
+    fn a_single_hit_adds_less_than_one_lu() {
+        let tone = |frames: usize, high: f64| -> Vec<f64> {
+            let wave = |k: usize| high * (TAU * 1_000.0 * k as f64 / 48_000.0).sin();
+            (0..frames).map(wave).collect()
+        };
+        let mut window = LoudnessWindow::new(48_000);
+        assert_eq!(window.without_hits(), f64::NEG_INFINITY);
+        // 100 ms are silence yet. Of the 300 the loudest 160 count for no more
+        // than the other 140, so 280 of 400 are there.
+        let sound = tone(14_400, 0.1);
+        window.feed(&sound, &sound);
+        let half = window.without_hits();
+        let sound = tone(48_000, 0.1);
+        window.feed(&sound, &sound);
+        let steady = window.without_hits();
+        assert!((steady - window.momentary().unwrap()).abs() < 1e-9);
+        assert!((steady - half - 1.55).abs() < 0.1, "{half} {steady}");
+        // 150 ms at any place, less what the filter lets ring.
+        for late in [0, 120, 240, 360] {
+            for (frames, high) in [(48_000 + late, 0.1), (6_960, 1.0), (4_800, 0.1)] {
+                let sound = tone(frames, high);
+                window.feed(&sound, &sound);
+            }
+            let added = window.without_hits() - steady;
+            assert!((0.7..0.9).contains(&added), "{late}: {added}");
+            assert!(window.momentary().unwrap() - steady > 10.0);
+        }
+        // What goes on for longer counts.
+        let loud = tone(19_200, 1.0);
+        window.feed(&loud, &loud);
+        assert!((window.without_hits() - steady - 20.0).abs() < 0.1);
     }
 
     #[test]

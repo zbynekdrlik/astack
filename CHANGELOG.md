@@ -2,6 +2,19 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.9.0
+
+No sound changes. New is the second of our own parts for mastering (#8).
+
+- `astack-leveller`: `Leveller`, an `Insert` that brings the passages of a programme to one loudness. It hears them half a second ahead, so it goes down before a loud entry, and it leaves an ordinary clap to the limiter. It adds 500 ms of delay. Settings: the target in LUFS and how far it may go, in dB.
+- Up to -50 LUFS is a pause for it, and its gain stays. Louder sound 10 LU under the programme is believed after about 7 seconds, 20 LU under it after about 18. At the beginning the target stands for the programme: less than 20 LU under it is believed at once, softer sound after about 11 seconds. So long a room of -45 LUFS stays down, and so long a soft voice after a loud band waits; short loud calls into soft speech make it wait anew. A slow fade-out is partly undone.
+- A single short hit hardly moves it as long as it is, measured over 400 ms and with the gain, not more than 10 LU over the target. A stronger one lowers the sound from some 0.4 s before it to 0.4 s after it, and one of more than 200 ms for some seconds. Hits that come again, as of a drum, count as the programme: two loud claps within three seconds, or a shout, lower the soft speech after them by up to 10 dB for some seconds.
+- An entry of mere drums after soft speech is caught in part only; the limiter carries the rest for some three seconds. Single words with seconds between them come out 3 dB too loud in a room of -45 LUFS, very short ones 6 to 9 dB.
+- `astack-loudness`: `LoudnessWindow::without_hits`, the loudness of 400 ms without a single hit.
+- `astack-core`: `Ahead`, the wait of a look-ahead, which was inside `astack-dynamics`.
+
+What to do: nothing. It belongs on a submaster, in front of the limiter. It cannot tell a quiet prayer from a microphone that is too low: how far it may go is what limits a wrong guess.
+
 ## 0.8.0
 
 No sound changes. New is the first of our own parts for mastering (#8).
