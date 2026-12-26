@@ -1,16 +1,22 @@
-//! A compressor; with an infinite ratio and a look-ahead, a brick wall.
+//! A compressor, which works as Ableton Live's does in its peak mode.
 //!
 //! After Giannoulis, Massberg and Reiss, "Digital Dynamic Range Compressor
 //! Design" (2012): the peak level in decibels, a soft knee, and a reduction
 //! that is smoothed in decibels with one pole down and one up. The settings
-//! mean what they mean on Ableton Live's compressor in its peak mode.
+//! mean what they mean on Live's.
+//!
+//! It is no limiter, also not with an infinite ratio. With a look-ahead the
+//! level goes down before a peak is heard, and it lets go at once: when a short
+//! peak is heard, a part of the reduction is back already, and the peak comes
+//! out over the threshold. What nothing may pass goes through
+//! [`Limiter`](crate::Limiter).
 
 use astack_core::ramp::Ramp;
 use astack_core::setting::{check, gain};
 use astack_core::{Insert, SettingError};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::dynamics::{Ahead, Level, Lowest, Share, frames, glide};
+use crate::dynamics::{Ahead, Level, Share, frames, glide};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +34,7 @@ pub struct CompressorSettings {
     /// What the level is changed by behind it, in dB.
     #[serde(default)]
     pub gain_db: f64,
+    /// How long before a sound is heard the level answers to it, down and up.
     #[serde(default)]
     pub look_ahead_ms: f64,
 }
@@ -78,7 +85,7 @@ impl CompressorSettings {
     }
 }
 
-/// A compressor, or a brick wall; one gain for both sides.
+/// A compressor; one gain for both sides.
 pub struct Compressor {
     rate: u32,
     threshold: Ramp,
@@ -88,9 +95,6 @@ pub struct Compressor {
     share: Share,
     level: Level,
     ahead: Ahead,
-    /// What a peak asks for is kept until the peak is heard. Without that a
-    /// short one would be let go within the look-ahead.
-    lowest: Lowest,
 }
 
 impl Compressor {
@@ -101,7 +105,6 @@ impl Compressor {
     /// Fails when a setting is out of range.
     pub fn new(settings: &CompressorSettings, rate: u32) -> Result<Self, SettingError> {
         settings.check()?;
-        let ahead = Ahead::new(frames(settings.look_ahead_ms, rate));
         Ok(Self {
             rate,
             threshold: glide(settings.threshold_db, rate),
@@ -111,8 +114,7 @@ impl Compressor {
             share: Share::new(true, rate),
             // The level goes down in the attack and up again in the release.
             level: Level::new(settings.release_ms, settings.attack_ms, rate, 0.0),
-            lowest: Lowest::new(ahead.frames() + 1),
-            ahead,
+            ahead: Ahead::new(frames(settings.look_ahead_ms, rate)),
         })
     }
 
@@ -152,13 +154,13 @@ impl Insert for Compressor {
             let level_db = 20.0 * l.abs().max(r.abs()).log10();
             let (threshold, slope) = (self.threshold.tick(), self.slope.tick());
             let reduction = curve(level_db, threshold, slope, self.knee.tick());
-            // A broken sample asks for nothing: it would hide what others do.
+            // A broken sample asks for nothing: the level would never come back.
             let asks = if reduction.is_finite() {
                 -reduction
             } else {
                 0.0
             };
-            let lowers = self.level.towards(self.lowest.next(asks));
+            let lowers = self.level.towards(asks);
             let gain = self.share.of(lowers, self.after.tick());
             let (out_l, out_r) = self.ahead.next((*l, *r));
             *l = out_l * gain;
