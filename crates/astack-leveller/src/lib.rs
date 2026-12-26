@@ -5,10 +5,12 @@
 //! the limiter behind it carries the rest for some three seconds.
 //!
 //! In an even passage it hardly moves. A single short hit, a clap or a drum, is
-//! left to the limiter; hits that come again are part of the programme. So two
-//! loud claps within three seconds, or a shout, lower the soft speech after
-//! them for some seconds. Single words with seconds between them come out 3 dB
-//! too loud in a room that is heard, and very short ones 6 dB.
+//! left to the limiter as long as it is, measured over 400 ms and with the gain,
+//! not more than 10 LU over the target; a stronger one lowers the sound from
+//! some 0.4 s before it to 0.4 s after it. Hits that come again are part of the
+//! programme. So two loud claps within three seconds, or a shout, lower the soft
+//! speech after them for some seconds. Single words with seconds between them
+//! come out 3 dB too loud in a room that is heard, and very short ones 6 to 9.
 //!
 //! In a pause, up to -50 LUFS, it stays where it is. What is louder than that
 //! and 10 LU softer than the programme is believed after about 7 seconds, and
