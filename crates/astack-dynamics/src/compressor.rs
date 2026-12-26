@@ -312,8 +312,8 @@ mod tests {
             let mut compressor = Compressor::new(&wall(), RATE).unwrap();
             run(&mut compressor, 0.1, 2_000);
             compressor.process([&mut [broken], &mut [broken]], [&[], &[]]);
-            // Until it has gone out.
-            let (mut left, mut right) = ([0.1; 960], [0.1; 960]);
+            // It goes out after the look-ahead; the helper takes no such sample.
+            let (mut left, mut right) = ([0.025; 960], [-0.1; 960]);
             compressor.process([&mut left, &mut right], [&[], &[]]);
             let out = run(&mut compressor, 0.1, 2_000);
             assert!((out[1_999] + 20.5).abs() < 1e-9, "{broken}: {}", out[1_999]);
