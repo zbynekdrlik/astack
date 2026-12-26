@@ -168,6 +168,120 @@ fn nothing_is_told_where_there_is_nothing_in_common() {
     assert_eq!(found(&voice, &mix(&[(&voice, 1e-4)])), None);
 }
 
+/// White noise as a device adds it, the same in both inputs.
+fn hiss(level: f64, count: usize) -> Vec<f64> {
+    let mut noise = Noise(4711);
+    (0..count).map(|_| noise.next() * level).collect()
+}
+
+/// Speech at 48 kHz, with next to nothing over 3 kHz.
+fn dull_speech(seed: u64, count: usize) -> Vec<f64> {
+    let mut last = [0.0; 3];
+    let mut noise = Noise(seed);
+    let (mut loud, mut left) = (0.0, 0);
+    (0..count)
+        .map(|_| {
+            if left == 0 {
+                left = 3000 + ((noise.next() + 1.0) * 6000.0) as usize;
+                loud = if noise.next() > 0.3 { 0.0 } else { 0.8 };
+            }
+            left -= 1;
+            let mut x = noise.next() * loud;
+            for low in &mut last {
+                *low += 0.12 * (x - *low);
+                x = *low;
+            }
+            x
+        })
+        .collect()
+}
+
+#[test]
+fn a_soft_noise_in_both_does_not_beat_the_voice() {
+    const FAST: u32 = 96_000;
+    let voice = dull_speech(1, 18 * FAST as usize);
+    let noise = hiss(0.000_5, voice.len());
+    let first = mix(&[(&voice, 1.0), (&noise, 1.0)]);
+    let second = mix(&[(&later(&voice, 2_880), 1.0), (&noise, 1.0)]);
+    let mut finder = Finder::new(FAST, 300.0).unwrap();
+    feed(&mut finder, &first, &second);
+    assert_eq!(finder.offset().unwrap().frames, 2_880);
+}
+
+#[test]
+fn clicks_in_both_are_not_the_sound() {
+    let click = |samples: &[f64], every: f64, height: f64| {
+        let mut clicked = samples.to_vec();
+        for n in (0..clicked.len()).step_by(frames(every)).skip(1) {
+            clicked[n] += height;
+        }
+        clicked
+    };
+    let voice = speech(1, 40.0);
+    let other = speech(2, 40.0);
+    assert_eq!(
+        found(&click(&voice, 4.9, 1.0), &click(&other, 4.9, 1.0)),
+        None
+    );
+    let hall = later(&in_a_hall(&voice), 480);
+    let offset = found(&click(&voice, 2.3, 1.0), &click(&hall, 2.3, 1.0)).unwrap();
+    assert_eq!(offset.frames, 480);
+}
+
+#[test]
+fn a_constant_is_silence() {
+    let constant = |height: f64| vec![height; frames(40.0)];
+    assert_eq!(found(&constant(0.001), &constant(0.003)), None);
+}
+
+#[test]
+fn one_wrong_window_changes_nothing() {
+    let voice = speech(1, 40.0);
+    let (right, wrong) = (later(&voice, 100), later(&voice, 5_000));
+    // The third window lies from 11 to 16 s.
+    let heard: Vec<f64> = (0..voice.len())
+        .map(|n| {
+            if (frames(11.5)..frames(15.5)).contains(&n) {
+                wrong[n]
+            } else {
+                right[n]
+            }
+        })
+        .collect();
+    let mut finder = finder();
+    let mut told = Vec::new();
+    for from in (0..voice.len()).step_by(frames(1.0)) {
+        let to = from + frames(1.0);
+        if feed(&mut finder, &voice[from..to], &heard[from..to]) > 0 {
+            told.push(finder.offset().map(|offset| (offset.frames, offset.agree)));
+        }
+    }
+    let known = |agree| Some((100, agree));
+    assert_eq!(
+        told,
+        [None, None, None, known(3), known(4), known(4), known(4)]
+    );
+}
+
+#[test]
+fn a_new_polarity_is_told_after_three_windows() {
+    let voice = speech(1, 47.0);
+    let turn = frames(26.0);
+    let other: Vec<f64> = (voice.iter().enumerate())
+        .map(|(n, x)| if n < turn { *x } else { -x })
+        .collect();
+    let mut finder = finder();
+    feed(&mut finder, &voice[..frames(27.0)], &other[..frames(27.0)]);
+    assert!(!finder.offset().unwrap().inverted);
+    feed(
+        &mut finder,
+        &voice[frames(27.0)..frames(42.0)],
+        &other[frames(27.0)..frames(42.0)],
+    );
+    let now = finder.offset().unwrap();
+    assert_eq!((now.inverted, now.agree), (true, 3));
+}
+
 #[test]
 fn a_sound_that_repeats_itself_tells_nothing() {
     // A held chord, and a loop of a quarter of a second.
@@ -196,14 +310,10 @@ fn a_change_is_seen_after_three_windows() {
     for from in (change..voice.len()).step_by(frames(5.0)) {
         let to = (from + frames(5.0)).min(voice.len());
         feed(&mut finder, &voice[from..to], &after[from..to]);
-        told.push(finder.offset().map(|offset| offset.frames));
+        told.push((finder.offset()).map(|offset| (offset.frames, offset.seconds_ago)));
     }
-    assert_eq!(told[..2], [Some(100); 2]);
-    assert_eq!(told.last(), Some(&Some(900)));
-    assert!(
-        told.iter()
-            .all(|frames| [Some(100), Some(900)].contains(frames))
-    );
+    assert_eq!(told[..2], [Some((100, 0)), Some((100, 5))]);
+    assert_eq!(told.last(), Some(&Some((900, 0))));
 }
 
 #[test]
@@ -250,9 +360,21 @@ fn broken_samples_are_silence() {
 }
 
 #[test]
-fn a_range_that_makes_no_sense_is_refused() {
-    for ms in [0.9, 10_001.0, f64::NAN] {
+fn a_range_or_a_rate_that_makes_no_sense_is_refused() {
+    for ms in [9.9, 10_001.0, f64::NAN] {
         assert!(Finder::new(RATE, ms).is_err());
     }
-    assert!(Finder::new(RATE, 1.0).is_ok());
+    for rate in [0, 7_999, 384_001, u32::MAX] {
+        assert!(Finder::new(rate, 100.0).is_err());
+    }
+}
+
+#[test]
+fn the_smallest_range_is_of_use() {
+    let voice = speech(1, 40.0);
+    for by in [0, 100, -160] {
+        let mut finder = Finder::new(RATE, 10.0).unwrap();
+        feed(&mut finder, &voice, &later(&voice, by));
+        assert_eq!(finder.offset().unwrap().frames, by);
+    }
 }
