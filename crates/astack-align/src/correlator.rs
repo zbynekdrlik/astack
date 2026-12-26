@@ -186,3 +186,114 @@ fn fade(samples: &mut [f64]) {
 fn highest(values: impl Iterator<Item = (usize, f64)>) -> Option<(usize, f64)> {
     values.max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(is: &[f64], known: &[f64]) {
+        assert_eq!(is.len(), known.len());
+        for (is, known) in is.iter().zip(known) {
+            assert!((is - known).abs() < 1e-12, "{is} is not {known}");
+        }
+    }
+
+    #[test]
+    fn a_mean_reaches_as_far_as_there_is_something() {
+        let powers = [1.0, 2.0, 6.0, 3.0, 8.0];
+        near(&means(&powers, |_| 0), &powers);
+        near(
+            &means(&powers, |_| 1),
+            &[1.5, 3.0, 11.0 / 3.0, 17.0 / 3.0, 5.5],
+        );
+        // Each place has a reach of its own.
+        near(&means(&powers, |place| place), &[1.0, 3.0, 4.0, 4.0, 4.0]);
+    }
+
+    #[test]
+    fn a_piece_begins_and_ends_softly() {
+        let mut samples = vec![1.0; 200];
+        fade(&mut samples);
+        near(
+            &samples[..5],
+            &[
+                0.0,
+                0.146_446_609_406_726_2,
+                0.5,
+                0.853_553_390_593_273_8,
+                1.0,
+            ],
+        );
+        near(
+            &samples[195..],
+            &[
+                1.0,
+                0.853_553_390_593_273_8,
+                0.5,
+                0.146_446_609_406_726_2,
+                0.0,
+            ],
+        );
+        assert!(samples[4..196].iter().all(|x| *x == 1.0));
+    }
+
+    /// The power of a flattened spectrum in twelve parts of what is compared.
+    fn parts(correlator: &Correlator, samples: Vec<f64>) -> Vec<f64> {
+        let spectrum = correlator.flat(samples).unwrap();
+        let (from, to) = correlator.compared;
+        let outside = (spectrum.iter().enumerate()).filter(|(bin, _)| !(from..to).contains(bin));
+        assert!(outside.map(|(_, x)| x.norm_sqr()).all(|power| power == 0.0));
+        let part = (to - from).div_ceil(12);
+        (spectrum[from..to].chunks(part))
+            .map(|bins| bins.iter().map(Complex::norm_sqr).sum::<f64>() / bins.len() as f64)
+            .collect()
+    }
+
+    #[test]
+    fn soft_bands_are_made_as_loud_as_others_but_not_the_softest() {
+        const RATE: u32 = 48_000;
+        let correlator = Correlator::new(RATE as usize, 480, RATE);
+        // 48960 frames in 65536 places of 0.732 Hz each.
+        assert_eq!(correlator.compared, (110, 10_924));
+        assert_eq!(
+            (correlator.band, correlator.moment, correlator.peak),
+            (28, 1_200, 96)
+        );
+        let mut state = 1_u64;
+        let mut noise = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
+        };
+        // Noise that falls by 6 dB an octave over 100 Hz, near 38 dB in all.
+        let mut low = 0.0;
+        let falling: Vec<f64> = (0..RATE)
+            .map(|_| {
+                low += 0.013 * (noise() - low);
+                low
+            })
+            .collect();
+        for power in parts(&correlator, falling.clone()) {
+            assert!((0.75..1.25).contains(&power), "{power}");
+        }
+        // The same three times over: 100 dB and more, too soft at the top.
+        let mut steep = falling;
+        for _ in 0..2 {
+            let mut low = 0.0;
+            for x in &mut steep {
+                low += 0.013 * (*x - low);
+                *x = low;
+            }
+        }
+        let steep = parts(&correlator, steep);
+        assert!(steep[0] > 0.1 && steep[11] < 0.001, "{steep:?}");
+    }
+
+    #[test]
+    fn a_constant_goes() {
+        let mut samples = [3.0, 5.0, 4.0, 8.0];
+        without_mean(&mut samples);
+        near(&samples, &[-2.0, 0.0, -1.0, 3.0]);
+    }
+}

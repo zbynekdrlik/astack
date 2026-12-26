@@ -44,6 +44,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let farthest = std::env::var("FARTHEST_MS").map_or(Ok(1_000.0), |ms| ms.parse())?;
     let mut files = std::env::args().skip(1);
     let first = files.next().ok_or("the first file is missing")?;
+    if files.len() == 0 {
+        return Err("a second file is missing".into());
+    }
     let rate = WavReader::open(&first)?.spec().sample_rate;
     for other in files {
         println!("{other} against {first}");
@@ -59,7 +62,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             windows += 1;
             let offset = finder.offset();
-            known += u32::from(offset.is_some());
+            known += u32::from(offset.is_some_and(|offset| offset.seconds_ago == 0));
             let now = offset.map(|offset| (offset.frames, offset.inverted));
             if now != told {
                 let at = n as f64 / f64::from(rate);
@@ -76,7 +79,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 told = now;
             }
         }
-        println!("  known in {known} of {windows} windows");
+        println!("  {known} of {windows} windows agree with what is told");
     }
     Ok(())
 }
