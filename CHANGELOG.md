@@ -9,7 +9,10 @@ No sound changes. In `astack-pan` nothing plays on REAPER's pan law any more (#1
 - `reaper` keeps `to_constant_power`, which moves the volumes of an old mix over, and `gains`, which says what is moved.
 - Gone: `reaper::StereoGain`, `reaper::Reaper`, `reaper::send_gains`, `reaper::mono_downmix`, `reaper::MAGNITUDE`, `Law`, `StereoGain` at the root and `constant_power::ConstantPower`.
 
-What to do: take `constant_power::StereoGain` and `astack_pan::mono_downmix`, which stay as they are. Who takes those two or `constant_power::gains` already changes nothing.
+What to do: who takes `constant_power` and the `mono_downmix` at the root already changes nothing. Who still plays on `reaper` does two things together, or sounds at a side get up to 3 dB louder:
+
+- multiply each stored volume that has a pan once by `reaper::to_constant_power(pan)`;
+- take `constant_power::StereoGain` for `reaper::StereoGain`, and the volume times `constant_power::gains(pan)` for `send_gains`.
 
 ## 0.6.0
 
