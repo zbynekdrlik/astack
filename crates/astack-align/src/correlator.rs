@@ -99,9 +99,7 @@ impl Correlator {
         };
         let (_, next) = highest(rest())?;
         let rest: Vec<f64> = rest().map(|(_, x)| x).collect();
-        let stands_out =
-            height.abs() >= OVER_NEXT * next.abs() && height.abs() >= OVER_REST * level(&rest);
-        stands_out.then_some(Opinion {
+        stands_out(height.abs(), next.abs(), level(&rest)).then_some(Opinion {
             frames: best as i64 - self.far as i64,
             inverted: height < 0.0,
         })
@@ -110,12 +108,7 @@ impl Correlator {
     /// The spectrum of `samples`, equally loud at every moment and in every
     /// band. So neither a click nor a tone speaks for the whole window.
     fn flat(&self, mut samples: Vec<f64>) -> Option<Vec<Complex<f64>>> {
-        let powers: Vec<f64> = samples.iter().map(|x| x * x).collect();
-        let around = means(&powers, |_| self.moment);
-        let soft = SOFT_MOMENT * powers.iter().sum::<f64>() / powers.len() as f64;
-        for (x, power) in samples.iter_mut().zip(around) {
-            *x = (*x / (power + soft).sqrt()).clamp(-HIGHEST, HIGHEST);
-        }
+        even_out(&mut samples, self.moment);
         fade(&mut samples);
         samples.resize(self.forward.len(), 0.0);
         let mut spectrum = self.forward.make_output_vec();
@@ -132,6 +125,21 @@ impl Correlator {
             }
         }
         Some(spectrum)
+    }
+}
+
+/// Whether the best place is no accident, by its height, that of the next best
+/// and the level of all others.
+fn stands_out(height: f64, next: f64, rest: f64) -> bool {
+    height >= OVER_NEXT * next && height >= OVER_REST * rest
+}
+
+/// Makes every moment equally loud, by what is `half` a moment around it.
+fn even_out(samples: &mut [f64], half: usize) {
+    let powers: Vec<f64> = samples.iter().map(|x| x * x).collect();
+    let soft = SOFT_MOMENT * level(samples).powi(2);
+    for (x, power) in samples.iter_mut().zip(means(&powers, |_| half)) {
+        *x = (*x / (power + soft).sqrt()).clamp(-HIGHEST, HIGHEST);
     }
 }
 
@@ -288,6 +296,35 @@ mod tests {
         }
         let steep = parts(&correlator, steep);
         assert!(steep[0] > 0.1 && steep[11] < 0.001, "{steep:?}");
+    }
+
+    #[test]
+    fn a_best_place_stands_out_from_the_next_and_from_all() {
+        assert!(stands_out(14.0, 10.0, 2.0));
+        assert!(!stands_out(13.9, 1.0, 2.0));
+        assert!(stands_out(1.4, 1.0, 0.1));
+        assert!(!stands_out(1.2, 1.0, 0.1));
+    }
+
+    #[test]
+    fn every_moment_is_made_equally_loud_but_not_a_pause() {
+        // Loud, soft, all but silent; then a click among nothing.
+        let mut samples = Vec::new();
+        for height in [2.0, -0.4, 0.002, 0.0] {
+            samples.extend([height; 100]);
+        }
+        samples[350] = 20.0;
+        let mean = (4.0 + 0.16 + 0.000_004 + 4.0) / 4.0;
+        let known = |height: f64| height / (height * height + 0.01 * mean).sqrt();
+        even_out(&mut samples, 5);
+        near(&[samples[50]], &[known(2.0)]);
+        near(&[samples[150]], &[known(-0.4)]);
+        near(&[samples[250]], &[known(0.002)]);
+        near(&[samples[300], samples[350]], &[0.0, 3.0]);
+        samples = vec![0.0; 9];
+        samples[4] = -1.0;
+        even_out(&mut samples, 9);
+        near(&[samples[4]], &[-(1.0 / (1.01 / 9.0_f64)).sqrt()]);
     }
 
     #[test]

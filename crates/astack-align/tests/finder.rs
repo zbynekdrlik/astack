@@ -112,7 +112,7 @@ fn found(a: &[f64], b: &[f64]) -> Option<Offset> {
 #[test]
 fn a_known_offset_is_found_to_the_frame_both_ways() {
     let voice = speech(1, 40.0);
-    for by in [0, 1, 777, -777, 15_999, -15_999] {
+    for by in [0, 1, 777, -777, 16_000, -16_000] {
         let offset = found(&voice, &later(&voice, by)).unwrap();
         let known = Offset {
             frames: by,
@@ -340,13 +340,15 @@ fn a_pause_keeps_what_is_known_and_says_how_old_it_is() {
 
 #[test]
 fn a_clock_that_runs_away_shows_in_the_spread() {
-    // One frame more in 32000, 31 ppm.
+    // One frame more in each window, 12.5 ppm.
     let voice = speech(1, 40.0);
     let crept: Vec<f64> = (0..voice.len())
-        .map(|n| n.checked_sub(100 + n / 32_000).map_or(0.0, |n| voice[n]))
+        .map(|n| n.checked_sub(100 + n / 80_000).map_or(0.0, |n| voice[n]))
         .collect();
     let offset = found(&voice, &crept).unwrap();
-    assert!(offset.spread > 0, "{offset:?}");
+    assert_eq!((offset.agree, offset.spread), (5, 4));
+    // The one in the middle of the last five windows.
+    assert_eq!(offset.frames, 104);
 }
 
 #[test]
