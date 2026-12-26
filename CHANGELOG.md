@@ -2,6 +2,15 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.7.0
+
+No sound changes. In `astack-pan` nothing plays on REAPER's pan law any more (#1), since iemmixer 3.4.0 plays on constant power.
+
+- `reaper` keeps `to_constant_power`, which moves the volumes of an old mix over, and `gains`, which says what is moved.
+- Gone: `reaper::StereoGain`, `reaper::Reaper`, `reaper::send_gains`, `reaper::mono_downmix`, `reaper::MAGNITUDE`, `Law`, `StereoGain` at the root and `constant_power::ConstantPower`.
+
+What to do: take `constant_power::StereoGain` and `astack_pan::mono_downmix`, which stay as they are. Who takes those two or `constant_power::gains` already changes nothing.
+
 ## 0.6.0
 
 The sound of `Gate` changes (#13); the settings and all other parts stay as they are. It measures and moves as Ableton Live's gate does, as smixer measured beside Live 12: the error of the gain falls from 0.3 to 4.9 dB to 0.01 to 0.11 dB, for tones, pulses, bursts and speech.

@@ -1,7 +1,8 @@
 //! No pan and no gain makes a law leave its bounds. `ASTACK_FUZZ_ITERS` and
 //! `ASTACK_FUZZ_SEED` make the run longer or another one.
 
-use astack_pan::reaper::{StereoGain, gains, mono_downmix};
+use astack_pan::constant_power::StereoGain;
+use astack_pan::{constant_power, mono_downmix, reaper};
 
 struct Rng(u64);
 
@@ -58,12 +59,13 @@ fn fuzz_pan_and_gains_stay_bounded() {
     let mut r = rng();
     for _ in 0..iterations(60) * 20 {
         let p = value(&mut r, -1.5, 1.5);
-        let (l, rr) = gains(p);
-        assert!(
-            (0.0..=1.4143).contains(&l) && (0.0..=1.4143).contains(&rr),
-            "{p}"
-        );
-        assert!(mono_downmix(1.0, 1.0, l, rr).abs() <= 1.5);
+        for (l, r) in [constant_power::gains(p), reaper::gains(p)] {
+            assert!(
+                (0.0..=1.4143).contains(&l) && (0.0..=1.4143).contains(&r),
+                "{p}"
+            );
+            assert!(mono_downmix(1.0, 1.0, l, r).abs() <= 1.5);
+        }
         let mut g = StereoGain::new(96_000.0, r.range(0.0, 4.0), r.chance(0.5), p);
         g.set(r.range(0.0, 4.0), r.chance(0.5), value(&mut r, -1.0, 1.0));
         for _ in 0..r.below(2000) {

@@ -1,16 +1,16 @@
-//! REAPER's pan law, measured on REAPER 7.65, and its
-//! mono downmix. The gains have the exact sine-taper direction
+//! REAPER's pan law, to move mixes made on it over to [`crate::constant_power`]:
+//! [`to_constant_power`] says what their volumes are multiplied by. Nothing plays
+//! on this law any more.
+//!
+//! Measured on REAPER 7.65. The gains have the exact sine-taper direction
 //! atan2(gR, gL) = (p + 1)·π/4; the magnitude sqrt(gL² + gR²) is tabulated at
 //! |p| = 0, 0.05, …, 1 (even in p) and interpolated with Catmull-Rom. One law for
 //! send pan (mode 0 and 3), track pan, stereo and dual-mono sources and mono media.
 
 use core::f64::consts::{FRAC_PI_4, SQRT_2};
 
-use crate::Law;
-pub use crate::mono_downmix;
-
 /// sqrt(gL² + gR²) at |p| = k/20, from the gains measured at p = k/20.
-pub const MAGNITUDE: [f64; 21] = [
+const MAGNITUDE: [f64; 21] = [
     SQRT_2,             // 0.00
     1.413442003770097,  // 0.05
     1.4111213638902695, // 0.10
@@ -74,67 +74,9 @@ pub fn to_constant_power(p: f64) -> f64 {
     magnitude(p.clamp(-1.0, 1.0).abs()) / SQRT_2
 }
 
-/// Gain pair of a send or track: v·(1 − m)·gains(p).
-pub fn send_gains(vol: f64, muted: bool, pan: f64) -> (f64, f64) {
-    if muted {
-        return (0.0, 0.0);
-    }
-    let (l, r) = gains(pan);
-    (vol * l, vol * r)
-}
-
-/// The law as [`crate::StereoGain`] takes it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Reaper;
-
-impl Law for Reaper {
-    fn gains(pan: f64) -> (f64, f64) {
-        gains(pan)
-    }
-}
-
-/// A smoothed gain pair on this law.
-pub type StereoGain = crate::StereoGain<Reaper>;
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn steady_is_none_while_moving_and_equals_tick_at_rest() {
-        let mut g = StereoGain::new(96_000.0, 0.5, false, 0.25);
-        let rest = g.steady().unwrap();
-        assert_eq!(g.tick(), rest);
-        assert_eq!(rest, send_gains(0.5, false, 0.25));
-        g.set(0.8, false, -0.5);
-        for _ in 0..959 {
-            assert!(g.steady().is_none());
-            g.tick();
-        }
-        assert!(g.steady().is_none());
-        let last = g.tick();
-        assert_eq!(g.steady(), Some(last));
-        assert_eq!(g.tick(), last);
-        // Muting ramps over 5 ms and then rests at zero.
-        g.set(0.8, true, -0.5);
-        for _ in 0..480 {
-            assert!(g.steady().is_none());
-            g.tick();
-        }
-        assert_eq!(g.steady(), Some((0.0, 0.0)));
-        // A pan-only change moves the channel ramps.
-        let mut p = StereoGain::new(96_000.0, 1.0, false, 0.0);
-        p.set(1.0, false, 0.5);
-        assert!(p.steady().is_none());
-        // Hard left or right, a volume change moves one channel only: that
-        // alone is not steady.
-        for (pan, rest) in [(-1.0, (0.5, 0.0)), (1.0, (0.0, 0.5))] {
-            let mut one = StereoGain::new(96_000.0, 0.5, false, pan);
-            assert_eq!(one.steady(), Some(rest));
-            one.set(0.8, false, pan);
-            assert!(one.steady().is_none(), "{pan}");
-        }
-    }
 
     #[test]
     fn centre_and_edges() {
@@ -188,54 +130,5 @@ mod tests {
         let mid = magnitude(0.525);
         assert!(mid < MAGNITUDE[10] && mid > MAGNITUDE[11]);
         assert!((mid - (MAGNITUDE[10] + MAGNITUDE[11]) / 2.0).abs() < 2e-3);
-    }
-
-    #[test]
-    fn send_gains_scale_and_mute() {
-        let (l, r) = gains(-0.25);
-        assert_eq!(send_gains(0.5, false, -0.25), (0.5 * l, 0.5 * r));
-        assert_eq!(send_gains(0.5, true, -0.25), (0.0, 0.0));
-    }
-
-    #[test]
-    fn a_volume_that_is_no_number_never_reaches_the_sound() {
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(StereoGain::new(1000.0, bad, false, 0.0).tick(), (0.0, 0.0));
-            let mut g = StereoGain::new(1000.0, 0.5, false, -1.0);
-            g.set(bad, false, 1.0);
-            assert_eq!(g.steady(), Some((0.5, 0.0)), "{bad}: the gains stay");
-            g.set(bad, true, 1.0);
-            for _ in 0..5 {
-                g.tick();
-            }
-            assert_eq!(g.steady(), Some((0.0, 0.0)), "{bad}: mute still works");
-        }
-    }
-
-    #[test]
-    fn mono_downmix_is_half_the_panned_sum() {
-        assert_eq!(mono_downmix(0.5, 0.25, 1.0, 2.0), 0.5);
-        assert_eq!(mono_downmix(1.0, 0.0, 0.5, 9.0), 0.25);
-    }
-
-    #[test]
-    fn stereo_gain_ramps_gain_over_10_ms_and_mute_over_5_ms() {
-        let sr = 1000.0; // 10 samples for gain, 5 for mute
-        let mut g = StereoGain::new(sr, 1.0, false, -1.0);
-        assert_eq!(g.tick(), (1.0, 0.0));
-        g.set(0.0, false, -1.0);
-        let first = g.tick();
-        assert!((first.0 - 0.9).abs() < 1e-15 && first.1 == 0.0);
-        for _ in 0..9 {
-            g.tick();
-        }
-        assert_eq!(g.tick(), (0.0, 0.0));
-        let mut m = StereoGain::new(sr, 1.0, false, 1.0);
-        m.set(1.0, true, 1.0);
-        let steps: Vec<f64> = (0..6).map(|_| m.tick().1).collect();
-        assert!((steps[0] - 0.8).abs() < 1e-15);
-        assert_eq!(&steps[4..], &[0.0, 0.0]);
-        let muted = StereoGain::new(sr, 1.0, true, 0.0).tick();
-        assert_eq!(muted, (0.0, 0.0));
     }
 }
