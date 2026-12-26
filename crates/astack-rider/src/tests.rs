@@ -288,3 +288,71 @@ fn nothing_is_allocated() {
     });
     assert_eq!(violation_count(), 0);
 }
+
+/// So many seconds of one sound; the loudest it came out in them, in LUFS.
+fn loudest(it: &mut Rider, seconds: u32, heard: Heard, loudness: f64) -> f64 {
+    (0..seconds)
+        .map(|_| it.second(heard, loudness) + loudness)
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+#[test]
+fn a_loud_song_after_a_soft_one_does_not_begin_too_loud() {
+    let mut it = rider();
+    is(after(&mut it, 500, SONG, -26.0), 11.0);
+    is(after(&mut it, 100, TALK, -19.0), 1.0);
+    assert!(loudest(&mut it, 120, SONG, -13.0) < -11.9);
+}
+
+#[test]
+fn a_song_that_breaks_out_of_a_soft_beginning_is_caught() {
+    let mut it = rider();
+    is(after(&mut it, 100, TALK, -29.0), 9.0);
+    after(&mut it, 28, SONG, -26.0);
+    after(&mut it, 20, SONG, -12.0);
+    let out = it.gain_db() - 12.0;
+    assert!(out < -9.4, "{out}");
+}
+
+#[test]
+fn after_silence_it_may_be_another_speaker() {
+    for (before, loudness) in [(-29.0, -15.0), (-12.0, -28.0)] {
+        let mut it = rider();
+        after(&mut it, 60, TALK, before);
+        after(&mut it, 60, QUIET_ROOM, -70.0);
+        after(&mut it, 30, TALK, loudness);
+        let out = it.gain_db() + loudness;
+        assert!((-20.1..-17.9).contains(&out), "{out}");
+    }
+}
+
+#[test]
+fn a_long_way_back_does_not_spoil_the_gain_of_music() {
+    let mut it = rider();
+    is(after(&mut it, 500, SONG, -2.0), -10.5);
+    is(after(&mut it, 100, TALK, -32.0), 12.0);
+    is(after(&mut it, 45, SONG, -2.0), -10.5);
+}
+
+#[test]
+fn only_what_lasts_itself_is_believed() {
+    for (first, then) in [(TALK, SONG), (SONG, TALK)] {
+        let mut it = rider();
+        after(&mut it, 60, first, -16.0);
+        let kind = it.kind();
+        after(&mut it, 7, QUIET_ROOM, -30.0);
+        after(&mut it, 6, then, -16.0);
+        assert_eq!(it.kind(), kind);
+    }
+}
+
+#[test]
+fn applause_after_clear_speech_is_not_taken_for_it() {
+    let mut it = rider();
+    is(after(&mut it, 60, TALK, -26.0), 6.0);
+    // Its loudness is there two seconds before it is heard as no speech.
+    after(&mut it, 2, TALK, -8.0);
+    is(after(&mut it, 18, QUIET_ROOM, -8.0), 6.0);
+    after(&mut it, 2, QUIET_ROOM, -26.0);
+    is(after(&mut it, 60, TALK, -26.0), 6.0);
+}
