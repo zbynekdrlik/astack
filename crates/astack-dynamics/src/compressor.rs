@@ -13,10 +13,10 @@
 
 use astack_core::ramp::Ramp;
 use astack_core::setting::{check, gain};
-use astack_core::{Insert, SettingError};
+use astack_core::{Ahead, Insert, SettingError};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::dynamics::{Ahead, Level, Share, frames, glide};
+use crate::dynamics::{Level, Share, frames, glide};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

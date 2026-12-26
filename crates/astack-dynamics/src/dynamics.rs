@@ -1,5 +1,5 @@
-//! What the gate, the compressor and the limiter share: times in frames, the
-//! look-ahead, and a level that moves in time.
+//! What the gate, the compressor and the limiters share: times in frames, a
+//! level that moves in time, and the lowest of the last values.
 
 use core::cmp::Ordering;
 
@@ -141,44 +141,6 @@ impl Level {
     }
 }
 
-/// Sound that waits a fixed number of frames, so that a level can move before
-/// the sound that asks for it is heard.
-pub(crate) struct Ahead {
-    waiting: Box<[(f64, f64)]>,
-    at: usize,
-}
-
-impl Ahead {
-    pub fn new(frames: usize) -> Self {
-        Self {
-            waiting: vec![(0.0, 0.0); frames].into(),
-            at: 0,
-        }
-    }
-
-    pub fn frames(&self) -> usize {
-        self.waiting.len()
-    }
-
-    /// Forgets the sound that waits.
-    pub fn clear(&mut self) {
-        self.waiting.fill((0.0, 0.0));
-    }
-
-    /// Takes a frame and gives the one it lets out.
-    pub fn next(&mut self, frame: (f64, f64)) -> (f64, f64) {
-        let Some(slot) = self.waiting.get_mut(self.at) else {
-            return frame;
-        };
-        let out = core::mem::replace(slot, frame);
-        self.at += 1;
-        if self.at == self.waiting.len() {
-            self.at = 0;
-        }
-        out
-    }
-}
-
 /// The lowest of the last values, however many: each costs the same.
 pub(crate) struct Lowest {
     /// Values that may still become the lowest, in rising order, each with the
@@ -233,19 +195,6 @@ impl Lowest {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sound_waits_as_long_as_it_should() {
-        for wait in [0, 1, 5] {
-            let mut ahead = Ahead::new(wait);
-            assert_eq!(ahead.frames(), wait);
-            for k in 0..20 {
-                let due = k as f64 - wait as f64;
-                let due = if due < 0.0 { 0.0 } else { due + 1.0 };
-                assert_eq!(ahead.next((k as f64 + 1.0, -(k as f64) - 1.0)), (due, -due));
-            }
-        }
-    }
 
     #[test]
     fn the_lowest_of_the_last_values_is_found() {

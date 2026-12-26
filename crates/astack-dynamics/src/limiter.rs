@@ -3,7 +3,9 @@
 //! It is there for the moment something goes wrong, a plug-in chain that is
 //! gone for example. In normal use it changes nothing, not even the last bit.
 
-use crate::dynamics::{Ahead, Lowest, left_after_a_frame};
+use astack_core::Ahead;
+
+use crate::dynamics::{Lowest, left_after_a_frame};
 
 /// How long after a peak the level is back, to about a third of the way.
 const RELEASE_MS: f64 = 80.0;

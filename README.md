@@ -7,6 +7,7 @@ Shared Rust parts for sound: processing, plug-in hosting, running trained networ
 | `astack-core` | The trait of what sound runs through (`Insert`), ramps, peak meters (between the samples too), the guard against broken samples |
 | `astack-eq` | An equaliser that sounds as REAPER's ReaEQ, and its response curve |
 | `astack-dynamics` | A compressor, a gate, a safety limiter and a true-peak limiter for the end of a programme, with look-ahead |
+| `astack-leveller` | Brings speech, a soft song and a full band to one loudness, half a second ahead |
 | `astack-loudness` | How loud a sound is right now (BS.1770), and the voice in it |
 | `astack-delay` | A delay line that goes by media time |
 | `astack-pan` | Pan by constant power; moves mixes made on REAPER's law over |

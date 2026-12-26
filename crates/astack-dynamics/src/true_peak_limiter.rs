@@ -1,8 +1,8 @@
 //! The limiter at the end of a programme, which may work all the time.
 
-use astack_core::TruePeak;
+use astack_core::{Ahead, TruePeak};
 
-use crate::dynamics::{Ahead, Lowest, Pole, frames};
+use crate::dynamics::{Lowest, Pole, frames};
 
 /// The gain begins to go down this long before a peak and is down when the peak
 /// is heard. That also holds it from one half wave of a bass of 50 Hz to the next, which would be

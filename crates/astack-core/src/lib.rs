@@ -15,6 +15,7 @@
     )
 )]
 
+mod ahead;
 mod insert;
 pub mod meter;
 mod moment;
@@ -23,6 +24,7 @@ pub mod sanitize;
 pub mod setting;
 mod true_peak;
 
+pub use ahead::Ahead;
 pub use insert::Insert;
 pub use moment::{Choice, is_due};
 pub use setting::SettingError;
