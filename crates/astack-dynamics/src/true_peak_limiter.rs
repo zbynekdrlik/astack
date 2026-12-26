@@ -28,8 +28,9 @@ const FINEST: f64 = 1e5;
 
 /// Keeps a programme under a ceiling, between its samples too, as a codec or a
 /// converter will make them. It is exact to 0.2 dB
-/// between the samples for sound up to 20 kHz. What lies close to half the rate,
-/// and a burst of 20 kHz at 44.1 kHz, can get up to about 1 dB over it there.
+/// between the samples for sound up to 20 kHz. What lies closer to half the rate,
+/// and a short burst of 20 kHz at 44.1 kHz, gets further over it there: noise up
+/// to half the rate by 1.3 dB, a burst right at it by over 2 dB.
 ///
 /// It is made to work all the time: a short peak is over at once, and dense
 /// music stays at one level instead of pumping. Both sides get the same gain.
