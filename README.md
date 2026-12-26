@@ -11,13 +11,14 @@ Shared Rust parts for sound: processing, plug-in hosting, running trained networ
 | `astack-loudness` | How loud a sound is right now (BS.1770), and the voice in it |
 | `astack-align` | How much later one input hears the same sound than another, found while they run |
 | `astack-hearing` | Tells speech, singing and music apart while they are heard |
+| `astack-rider` | Says which gain an engineer would give a programme, by what is heard: a range for speech and one for music |
 | `astack-delay` | A delay line that goes by media time |
 | `astack-pan` | Pan by constant power; moves mixes made on REAPER's law over |
 
 Take a part by the tag of a release; the others do not come with it:
 
 ```toml
-astack-eq = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.11.0" }
+astack-eq = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.12.0" }
 ```
 
 Sound is `f64`. What runs in the sound thread allocates nothing, locks nothing, waits for nothing and cannot panic. The sound of a released part does not change without [CHANGELOG.md](CHANGELOG.md) saying so.

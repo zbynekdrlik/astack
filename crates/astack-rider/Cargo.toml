@@ -1,0 +1,23 @@
+[package]
+name = "astack-rider"
+description = "Holds the loudness of a programme as an engineer does, by what is heard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-core.workspace = true
+astack-hearing.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+assert_no_alloc.workspace = true
+astack-loudness.workspace = true
+hound = "3.5"
