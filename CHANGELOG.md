@@ -2,6 +2,15 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.13.0
+
+No sound changes. New is the spectrum of a sound for a picture, as the mastering page of smixer shows it (#28).
+
+- `astack-spectrum`: `Spectrum` takes a stereo sound in blocks and tells its level in 57 bands of a sixth of an octave, 31 Hz to 20 kHz, over about the last second. A tone at full scale in both channels is 0 dB in its band. Two of them, before and behind the processing, are comparable band by band when they are made or restarted together. `middle(band)` gives a band's frequency.
+- Two of them together took 0.4 to 0.8 % of a core at 48 kHz and 0.9 to 1.2 % at 96 kHz on a busy machine, but some milliseconds at once, so they belong beside the sound thread. The example `cost` measures it.
+
+What to do: nothing.
+
 ## 0.12.0
 
 No sound changes. New is the first part that decides as an engineer at the fader does, by rules and without training (#23).
