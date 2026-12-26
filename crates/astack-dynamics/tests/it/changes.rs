@@ -237,7 +237,9 @@ fn times_and_the_hold_count_from_the_change_on() {
     let closes = steady(&mut device, 0.001, 50 * MS);
     near(db(last(&closes) / 0.001), -10.0);
     let part = (-1.0_f64).exp();
-    near(db(closes[5 * MS - 1] / 0.001), -10.0 * (1.0 - part));
+    let floor = 10_f64.powf(-0.5);
+    let on_its_way = floor + (1.0 - floor) * part;
+    near(db(closes[5 * MS - 1] / 0.001), db(on_its_way));
 
     let fast = CompressorSettings {
         attack_ms: 2.0,
