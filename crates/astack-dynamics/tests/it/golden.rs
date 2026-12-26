@@ -29,6 +29,12 @@ struct LookAhead {
     compressor: Vec<Case<CompressorSettings>>,
 }
 
+/// The gate as it measures and moves since 0.6.0.
+#[derive(Deserialize)]
+struct Gates {
+    gate: Vec<Case<GateSettings>>,
+}
+
 #[derive(Deserialize)]
 struct Case<S> {
     name: String,
@@ -71,6 +77,8 @@ fn the_sound_stays_what_it_was() {
     let goldens: Goldens = serde_json::from_str(text).unwrap();
     let text = include_str!("../../goldens/look-ahead.json");
     let look_ahead: LookAhead = serde_json::from_str(text).unwrap();
+    let text = include_str!("../../goldens/gate.json");
+    let gates: Gates = serde_json::from_str(text).unwrap();
     let (rate, at, every) = (goldens.rate, goldens.change_at, goldens.every);
     let input = [1, 2].map(|seed| sound(goldens.frames, seed));
     // Its loud parts fall on others of the sound.
@@ -110,7 +118,17 @@ fn the_sound_stays_what_it_was() {
         });
         check(&case.name, &left, every, &case.left);
     }
-    for case in &goldens.gate {
+    // Until 0.5.0 the gate went by the peak of each frame and moved in decibels.
+    // Its four cases hold that sound; gate.json has the same settings as they
+    // sound since (#13).
+    assert_eq!(gates.gate.len(), goldens.gate.len());
+    for (old, new) in goldens.gate.iter().zip(&gates.gate) {
+        assert_eq!(
+            (&old.name, old.settings, old.then),
+            (&new.name, new.settings, new.then)
+        );
+    }
+    for case in &gates.gate {
         let mut device = Gate::new(&case.settings, rate).unwrap();
         let left = through(&mut |sound, key, changed| {
             if changed {

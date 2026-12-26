@@ -215,32 +215,47 @@ mod tests {
         left.iter().map(|x| x / level).collect()
     }
 
+    /// The gain in the middle of a way from `from` to `to`, one time after its
+    /// beginning.
+    fn on_the_way(from: f64, to: f64) -> f64 {
+        to + (from - to) * (-1.0_f64).exp()
+    }
+
+    /// After how many frames a power that goes from `from` to `to` in `ms` is
+    /// at `at`.
+    fn frames_until(from: f64, to: f64, at: f64, ms: usize) -> usize {
+        (((from - to) / (at - to)).ln() * (ms * MS) as f64).ceil() as usize
+    }
+
     #[test]
     fn it_opens_in_its_attack_holds_and_closes_in_its_release() {
         let mut gate = Gate::new(&settings(), RATE).unwrap();
+        let floor = gain(-10.0);
         // Quiet: closed from the start.
         assert!(
             gains(&mut gate, 0.009, 1_000)
                 .iter()
-                .all(|g| (db(*g) + 10.0).abs() < 1e-9)
+                .all(|g| (g - floor).abs() < 1e-12)
         );
-        let part = (-1.0_f64).exp();
-        let open = gains(&mut gate, 0.0101, 100 * MS);
-        assert!((db(open[2 * MS - 1]) + 10.0 * part).abs() < 1e-9);
+        let open = gains(&mut gate, 0.5, 100 * MS);
+        assert!((open[2 * MS - 1] - on_the_way(floor, 1.0)).abs() < 1e-9);
         assert_eq!(open.last(), Some(&1.0));
         // A little under the threshold it stays open for good.
         assert!(gains(&mut gate, 0.0052, 200 * MS).iter().all(|g| *g == 1.0));
         // Under the return it stays open for the hold and closes then.
-        let close = gains(&mut gate, 0.0049, 300 * MS);
-        assert!(close[..50 * MS].iter().all(|g| *g == 1.0));
-        assert!(close[50 * MS] < 1.0);
-        assert!((db(close[70 * MS - 1]) + 10.0 * (1.0 - part)).abs() < 1e-9);
-        assert!((db(close[300 * MS - 1]) + 10.0).abs() < 1e-4);
+        let (from, to) = (0.0052_f64.powi(2), 0.0049_f64.powi(2));
+        let low = frames_until(from, to, gain(-46.0).powi(2), 11);
+        let close = gains(&mut gate, 0.0049, 400 * MS);
+        let begins = close.iter().position(|g| *g < 1.0).unwrap();
+        assert!(begins.abs_diff(low - 1 + 50 * MS) <= 1, "{begins}, {low}");
+        let part = close[begins + 20 * MS - 1];
+        assert!((part - on_the_way(1.0, floor)).abs() < 1e-9);
+        assert!((close[400 * MS - 1] - floor).abs() < 1e-6);
         // From there the threshold counts again, not the return.
         assert!(
-            gains(&mut gate, 0.0099, 10 * MS)
+            gains(&mut gate, 0.0099, 100 * MS)
                 .iter()
-                .all(|g| db(*g) < -9.999)
+                .all(|g| (g - floor).abs() < 1e-6)
         );
     }
 
@@ -251,20 +266,101 @@ mod tests {
             ..settings()
         };
         let mut gate = Gate::new(&settings, RATE).unwrap();
-        gains(&mut gate, gain(-40.0), 100 * MS);
-        assert_eq!(gains(&mut gate, gain(-46.0), 100 * MS).last(), Some(&1.0));
-        assert!(gains(&mut gate, gain(-46.001), 1)[0] < 1.0);
+        let mut last = |db| *gains(&mut gate, gain(db), 200 * MS).last().unwrap();
+        assert!(last(-40.01) < 0.32);
+        assert_eq!(last(-39.99), 1.0);
+        assert_eq!(last(-45.99), 1.0);
+        assert!(last(-46.01) < 1.0);
+    }
+
+    #[test]
+    fn the_level_it_goes_by_rises_in_three_milliseconds() {
+        let mut gate = Gate::new(&settings(), RATE).unwrap();
+        // Twice the threshold: four times its power.
+        let wanted = frames_until(0.0, 4.0, 1.0, 3);
+        let heard = gains(&mut gate, 0.02, 10 * MS);
+        let closed = heard.iter().filter(|g| db(**g) < -9.9999).count();
+        assert!(closed.abs_diff(wanted - 1) <= 1, "{closed}, {wanted}");
+    }
+
+    #[test]
+    fn a_tone_opens_it_when_its_peak_is_1_4_db_over_the_threshold() {
+        let opens = |over_db: f64| {
+            let mut gate = Gate::new(&settings(), RATE).unwrap();
+            let step = core::f64::consts::TAU * 1_000.0 / f64::from(RATE);
+            let mut left: Vec<f64> = (0..500 * MS)
+                .map(|k| gain(over_db - 40.0) * (step * k as f64).sin())
+                .collect();
+            let mut right = vec![0.0; left.len()];
+            gate.process([&mut left, &mut right], [&[], &[]]);
+            gate.take_lowest();
+            gate.process([&mut [0.0], &mut [0.0]], [&[], &[]]);
+            gate.take_lowest() > 0.99
+        };
+        assert!(!opens(1.3) && opens(1.5));
+    }
+
+    #[test]
+    fn short_pulses_do_not_open_it() {
+        let settings = GateSettings {
+            threshold_db: -20.0,
+            ..settings()
+        };
+        let mut gate = Gate::new(&settings, RATE).unwrap();
+        // One loud frame, a hundred times a second, 20 dB over the threshold.
+        let mut left: Vec<f64> = (0..1_000 * MS)
+            .map(|k| if k % (10 * MS) == 0 { 1.0 } else { 0.001 })
+            .collect();
+        let sound = left.clone();
+        let mut right = vec![0.0; left.len()];
+        gate.process([&mut left, &mut right], [&[], &[]]);
+        for (out, x) in left.iter().zip(&sound) {
+            assert!((out - x * gain(-10.0)).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn the_louder_side_counts() {
+        for loud_left in [true, false] {
+            let mut gate = Gate::new(&settings(), RATE).unwrap();
+            let (mut loud, mut quiet) = (vec![0.0101; 100 * MS], vec![0.001; 100 * MS]);
+            if loud_left {
+                gate.process([&mut loud, &mut quiet], [&[], &[]]);
+            } else {
+                gate.process([&mut quiet, &mut loud], [&[], &[]]);
+            }
+            assert_eq!(loud.last(), Some(&0.0101));
+        }
+    }
+
+    #[test]
+    fn a_broken_frame_is_left_out() {
+        for broken in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e200] {
+            let mut gate = Gate::new(&settings(), RATE).unwrap();
+            let floor = gain(-10.0);
+            gate.process([&mut [broken], &mut [broken]], [&[], &[]]);
+            let after = gains(&mut gate, 0.001, MS);
+            assert!(after.iter().all(|g| (g - floor).abs() < 1e-9), "{broken}");
+            // An open one goes on as if nothing had been there.
+            assert_eq!(gains(&mut gate, 0.5, 100 * MS).last(), Some(&1.0));
+            gate.process([&mut [broken], &mut [broken]], [&[], &[]]);
+            let after = gains(&mut gate, 0.001, 600 * MS);
+            assert!(after[0] == 1.0 && (after[600 * MS - 1] - floor).abs() < 1e-9);
+        }
     }
 
     #[test]
     fn a_short_loud_part_begins_the_hold_anew() {
         let mut gate = Gate::new(&settings(), RATE).unwrap();
-        gains(&mut gate, 0.5, 100 * MS);
+        gains(&mut gate, 0.5, 1);
+        // One such frame counts as high for 39 ms, and then comes the hold.
+        gains(&mut gate, 0.001, 20 * MS);
+        gains(&mut gate, 0.5, 1);
         for _ in 0..5 {
-            assert!(gains(&mut gate, 0.001, 49 * MS).iter().all(|g| *g == 1.0));
+            assert!(gains(&mut gate, 0.001, 85 * MS).iter().all(|g| *g > 0.999));
             gains(&mut gate, 0.5, 1);
         }
-        assert!(gains(&mut gate, 0.001, 51 * MS).last() < Some(&1.0));
+        assert!(gains(&mut gate, 0.001, 95 * MS).last() < Some(&0.95));
     }
 
     #[test]
@@ -281,20 +377,27 @@ mod tests {
             let (mut left, mut right) = (vec![0.5; frames], vec![0.5; frames]);
             let keys = (vec![0.0; frames], vec![key; frames]);
             gate.process([&mut left, &mut right], [&keys.0, &keys.1]);
-            left.iter().map(|x| db(x / 0.5)).collect::<Vec<_>>()
+            left.iter().map(|x| x / 0.5).collect::<Vec<_>>()
         };
-        let part = (-1.0_f64).exp();
+        let floor = gain(-10.0);
         assert!(
-            run(0.0, 1_000).iter().all(|g| *g == 0.0),
+            run(0.0, 1_000).iter().all(|g| *g == 1.0),
             "its own sound does not count"
         );
         let duck = run(-0.02, 400 * MS);
-        assert!((duck[20 * MS - 1] + 10.0 * (1.0 - part)).abs() < 1e-9);
-        assert!((duck[400 * MS - 1] + 10.0).abs() < 1e-5);
-        let back = run(0.0, 2_500 * MS);
-        assert!(back[..200 * MS].iter().all(|g| (g + 10.0).abs() < 1e-5));
-        assert!((back[300 * MS - 1] + 10.0 * part).abs() < 1e-5);
-        assert_eq!(back.last(), Some(&0.0));
+        let begins = duck.iter().position(|g| *g < 1.0).unwrap();
+        let wanted = frames_until(0.0, 4.0, 1.0, 3);
+        assert!(begins.abs_diff(wanted - 1) <= 1, "{begins}");
+        let part = duck[begins + 20 * MS - 1];
+        assert!((part - on_the_way(1.0, floor)).abs() < 1e-9);
+        assert!((duck[400 * MS - 1] - floor).abs() < 1e-6);
+        let back = run(0.0, 3_000 * MS);
+        let low = frames_until(4.0, 0.0, gain(-6.0).powi(2), 11);
+        let begins = back.iter().position(|g| g - floor > 1e-5).unwrap();
+        assert!(begins.abs_diff(low + 200 * MS) <= 2, "{begins}, {low}");
+        let part = back[low - 1 + 300 * MS - 1];
+        assert!((part - on_the_way(floor, 1.0)).abs() < 1e-3);
+        assert_eq!(back.last(), Some(&1.0));
     }
 
     #[test]
