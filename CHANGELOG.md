@@ -2,6 +2,17 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.6.0
+
+The sound of `Gate` changes (#13); the settings and all other parts stay as they are. It measures and moves as Ableton Live's gate does, as smixer measured beside Live 12: the error of the gain falls from 0.3 to 4.9 dB to 0.01 to 0.11 dB, for tones, pulses, bursts and speech.
+
+- It goes by a smoothed power, which rises in 3 ms and falls in 11 ms, and no longer by the peak of each frame. So a tone of 1 kHz opens it when its peak is 1.5 dB over the threshold, sound with sharper peaks, as speech has, later than that, and a pulse of one frame only when it is some 25 dB over it (at 96 kHz).
+- After loud sound it closes later, for the power has to fall first: with a threshold of -40 dB and a return of 6 dB, 66 ms later after a level of -20 dB, 117 ms after full scale. The hold comes after that, as before.
+- The gain moves in the gain itself, no longer in decibels. It opens from a deep floor sooner and closes to one more slowly: with a release of 100 ms it is half way down, in dB, after 102 ms at a floor of -10 dB, 240 ms at -40 dB and 690 ms at -120 dB. That was 69 ms at any floor.
+- A frame that is infinite or no number is left out. A finite one that is far too loud still holds the gate open for some time, so sanitise the sound first, as before.
+
+What to do: nothing in the code. Listen to each gate that was tuned by ear on the old one: its threshold may have to go down and its release be shorter. Settings taken over from Live are right as they stand; only the key of a keyed gate is worth measuring, since smixer found that Live hears it 2.5 dB louder there than the one it is given.
+
 ## 0.5.0
 
 The sound of `Compressor` changes when it has a look-ahead; without one it is bit for bit the same (#11). No other part changes.

@@ -90,6 +90,7 @@ jobs:
             && [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -1)" = "$new" ] \
             || { echo "::error::raise the version in Cargo.toml"; exit 1; }
           grep -qxF "## $new" CHANGELOG.md || { echo "::error::CHANGELOG.md has no part '## $new'"; exit 1; }
+          grep -qF "tag = \"v$new\"" README.md || { echo "::error::the example in README.md does not take v$new"; exit 1; }
 
   mutation:
     name: mutation (${{ matrix.shard }})

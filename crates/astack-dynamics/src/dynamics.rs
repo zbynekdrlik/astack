@@ -62,24 +62,23 @@ impl Share {
     }
 }
 
-/// A change of level in dB, that goes up and down at its own speeds.
-pub(crate) struct Level {
-    db: f64,
-    gain: f64,
+/// A value that goes up and down at its own speeds, each step a part of the
+/// way that is left.
+pub(crate) struct Pole {
+    at: f64,
     up: f64,
     down: f64,
+    /// The way is done when less than half of one part in so many is left.
+    finest: f64,
 }
 
-/// The way is done when less than half of this part of a dB is left.
-const FINEST: f64 = 1e6;
-
-impl Level {
-    pub fn new(up_ms: f64, down_ms: f64, rate: u32, db: f64) -> Self {
+impl Pole {
+    pub fn new(up_ms: f64, down_ms: f64, rate: u32, at: f64, finest: f64) -> Self {
         Self {
-            db,
-            gain: gain(db),
+            at,
             up: left_after_a_frame(up_ms, rate),
             down: left_after_a_frame(down_ms, rate),
+            finest,
         }
     }
 
@@ -89,21 +88,55 @@ impl Level {
         self.down = left_after_a_frame(down_ms, rate);
     }
 
-    /// Moves for one frame towards `to` dB; gives the gain of this frame. At
-    /// rest at 0 dB that is exactly one.
+    pub fn at(&self) -> f64 {
+        self.at
+    }
+
+    /// Moves for one frame towards `to`; gives where it is then.
     pub fn towards(&mut self, to: f64) -> f64 {
-        let left = match to.partial_cmp(&self.db) {
+        let left = match to.partial_cmp(&self.at) {
             Some(Ordering::Greater) => self.up,
             Some(Ordering::Less) => self.down,
-            _ => return self.gain,
+            _ => return self.at,
         };
-        let rest = (self.db - to) * left;
-        self.db = if (rest * FINEST).round() == 0.0 {
+        let rest = (self.at - to) * left;
+        self.at = if (rest * self.finest).round() == 0.0 {
             to
         } else {
             to + rest
         };
-        self.gain = gain(self.db);
+        self.at
+    }
+}
+
+/// A change of level that moves in dB.
+pub(crate) struct Level {
+    db: Pole,
+    /// Where it is, as a gain.
+    gain: f64,
+}
+
+impl Level {
+    pub fn new(up_ms: f64, down_ms: f64, rate: u32, db: f64) -> Self {
+        Self {
+            db: Pole::new(up_ms, down_ms, rate, db, 1e6),
+            gain: gain(db),
+        }
+    }
+
+    /// Goes on from where it is at other speeds.
+    pub fn set_speeds(&mut self, up_ms: f64, down_ms: f64, rate: u32) {
+        self.db.set_speeds(up_ms, down_ms, rate);
+    }
+
+    /// Moves for one frame towards `to` dB; gives the gain of this frame. At
+    /// rest at 0 dB that is exactly one.
+    pub fn towards(&mut self, to: f64) -> f64 {
+        let before = self.db.at();
+        let db = self.db.towards(to);
+        if db != before {
+            self.gain = gain(db);
+        }
         self.gain
     }
 }
