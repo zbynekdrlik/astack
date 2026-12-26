@@ -178,6 +178,17 @@ mod tests {
     }
 
     #[test]
+    fn the_bessel_function_is_that_of_the_tables() {
+        for (x, wanted) in [
+            (0.0, 1.0),
+            (1.0, 1.266_065_877_752),
+            (5.0, 27.239_871_823_604),
+        ] {
+            assert!((bessel(x) - wanted).abs() < 1e-9, "{} of {x}", bessel(x));
+        }
+    }
+
+    #[test]
     fn it_forgets() {
         let mut resampler = Resampler::new(44_100);
         let first: Vec<_> = (0..500).map(|_| resampler.push(0.5)).collect();
