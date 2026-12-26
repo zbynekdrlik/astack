@@ -9,7 +9,8 @@
 //!
 //! - It goes by the root of a smoothed power, of the louder side in each frame,
 //!   that rises in 3 ms and falls in 11 ms. A lasting level counts as it is, a
-//!   tone of 1 kHz as 1.5 dB under its peak, and a short pulse hardly at all.
+//!   tone of 1 kHz as 1.5 dB under its peak, and a pulse of one frame some 25 dB
+//!   under its peak (at 96 kHz).
 //! - The gain moves by one pole in the gain itself, not in decibels.
 
 use astack_core::ramp::Ramp;
@@ -17,14 +18,15 @@ use astack_core::setting::{check, gain};
 use astack_core::{Insert, SettingError};
 use serde::{Deserialize, Serialize};
 
-use crate::dynamics::{Ahead, Pole, Share, frames, glide, left_after_a_frame};
+use crate::dynamics::{Ahead, Pole, Share, frames, glide};
 
 /// How fast the power it goes by rises and falls: Live's, and no settings there.
 const RISES_MS: f64 = 3.0;
 const FALLS_MS: f64 = 11.0;
-/// A power under -200 dB is none. Silence would leave it for ever in numbers so
-/// small that a processor is many times slower with them.
-const NOTHING: f64 = 1e-20;
+/// The power is there when less than half of one part in so many is left, some
+/// -200 dB. Silence would leave it for ever in numbers so small that a processor
+/// is many times slower with them.
+const FINEST_POWER: f64 = 1e20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,13 +82,9 @@ pub struct Gate {
     keyed: bool,
     flip: bool,
     /// The power it goes by, and those at which it opens and closes.
-    power: f64,
+    power: Pole,
     opens_at: f64,
     closes_at: f64,
-    /// What is left of the power it goes by after a frame, on its way up and
-    /// down.
-    rises: f64,
-    falls: f64,
     floor: Ramp,
     share: Share,
     hold: usize,
@@ -115,11 +113,9 @@ impl Gate {
             rate,
             keyed: settings.keyed,
             flip: settings.flip,
-            power: 0.0,
+            power: Pole::new(RISES_MS, FALLS_MS, rate, 0.0, FINEST_POWER),
             opens_at: power(settings.threshold_db),
             closes_at: power(settings.threshold_db - settings.return_db),
-            rises: left_after_a_frame(RISES_MS, rate),
-            falls: left_after_a_frame(FALLS_MS, rate),
             floor: glide(gain(settings.floor_db), rate),
             share: Share::new(true, rate),
             hold: frames(settings.hold_ms, rate),
@@ -159,18 +155,12 @@ impl Gate {
     fn is_high(&mut self, peak: f64) -> bool {
         let now = peak * peak;
         // A broken frame is left out: an infinite one would stay for ever.
-        if now.is_finite() {
-            let left = if now > self.power {
-                self.rises
-            } else {
-                self.falls
-            };
-            self.power = now + (self.power - now) * left;
-            if self.power < NOTHING {
-                self.power = 0.0;
-            }
-        }
-        if self.power >= self.opens_at || (self.high && self.power >= self.closes_at) {
+        let power = if now.is_finite() {
+            self.power.towards(now)
+        } else {
+            self.power.at()
+        };
+        if power >= self.opens_at || (self.high && power >= self.closes_at) {
             self.high = true;
             self.held = self.hold;
         } else if self.held > 0 {
@@ -397,9 +387,9 @@ mod tests {
             [&mut vec![0.0; 600 * MS], &mut vec![0.0; 600 * MS]],
             [&[], &[]],
         );
-        assert_eq!(gate.power, 0.0);
+        assert_eq!(gate.power.at(), 0.0);
         // What the lowest settings open at is far over that.
-        assert!(gain(-124.0).powi(2) > 1e6 * NOTHING);
+        assert!(gain(-124.0).powi(2) > 1e6 / FINEST_POWER);
     }
 
     #[test]

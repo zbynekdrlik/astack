@@ -88,6 +88,10 @@ impl Pole {
         self.down = left_after_a_frame(down_ms, rate);
     }
 
+    pub fn at(&self) -> f64 {
+        self.at
+    }
+
     /// Moves for one frame towards `to`; gives where it is then.
     pub fn towards(&mut self, to: f64) -> f64 {
         let left = match to.partial_cmp(&self.at) {
@@ -108,8 +112,7 @@ impl Pole {
 /// A change of level that moves in dB.
 pub(crate) struct Level {
     db: Pole,
-    /// Where it is, and the same as a gain.
-    at: f64,
+    /// Where it is, as a gain.
     gain: f64,
 }
 
@@ -117,7 +120,6 @@ impl Level {
     pub fn new(up_ms: f64, down_ms: f64, rate: u32, db: f64) -> Self {
         Self {
             db: Pole::new(up_ms, down_ms, rate, db, 1e6),
-            at: db,
             gain: gain(db),
         }
     }
@@ -130,10 +132,10 @@ impl Level {
     /// Moves for one frame towards `to` dB; gives the gain of this frame. At
     /// rest at 0 dB that is exactly one.
     pub fn towards(&mut self, to: f64) -> f64 {
-        let at = self.db.towards(to);
-        if at != self.at {
-            self.at = at;
-            self.gain = gain(at);
+        let before = self.db.at();
+        let db = self.db.towards(to);
+        if db != before {
+            self.gain = gain(db);
         }
         self.gain
     }
