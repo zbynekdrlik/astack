@@ -2,22 +2,34 @@
 //! something else is loud.
 //!
 //! The settings mean what they mean on Ableton Live's gate, so that today's
-//! values can be entered as they are. Where Live's manual leaves the exact
-//! course open, this follows Giannoulis, Massberg and Reiss, "Digital Dynamic
-//! Range Compressor Design" (2012): levels move in decibels, smoothed by one
-//! pole.
+//! values can be entered as they are. Live's manual does not say what the gate
+//! goes by and how it moves; smixer measured both beside Live 12 on 26.12.2026
+//! (tones, square waves, pulses, bursts and speech, astack#13), and this follows
+//! what it found:
+//!
+//! - It goes by the root of a smoothed power, of the louder side in each frame,
+//!   that rises in 3 ms and falls in 11 ms. A lasting level counts as it is, a
+//!   tone of 1 kHz as 1.5 dB under its peak, and a short pulse hardly at all.
+//! - The gain moves by one pole in the gain itself, not in decibels.
 
 use astack_core::ramp::Ramp;
 use astack_core::setting::{check, gain};
 use astack_core::{Insert, SettingError};
 use serde::{Deserialize, Serialize};
 
-use crate::dynamics::{Ahead, Level, Share, frames, glide};
+use crate::dynamics::{Ahead, Pole, Share, frames, glide, left_after_a_frame};
+
+/// How fast the power it goes by rises and falls: Live's, and no settings there.
+const RISES_MS: f64 = 3.0;
+const FALLS_MS: f64 = 11.0;
+/// A power under -200 dB is none. Silence would leave it for ever in numbers so
+/// small that a processor is many times slower with them.
+const NOTHING: f64 = 1e-20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GateSettings {
-    /// The gate opens at this peak level, in dB of full scale.
+    /// The gate opens at this level, in dB of full scale.
     pub threshold_db: f64,
     /// It closes this much under the threshold.
     #[serde(default)]
@@ -57,21 +69,32 @@ impl GateSettings {
     }
 }
 
+/// The power of a level.
+fn power(db: f64) -> f64 {
+    gain(2.0 * db)
+}
+
 /// A gate; one gain for both sides.
 pub struct Gate {
     rate: u32,
     keyed: bool,
     flip: bool,
+    /// The power it goes by, and those at which it opens and closes.
+    power: f64,
     opens_at: f64,
     closes_at: f64,
-    floor_db: Ramp,
+    /// What is left of the power it goes by after a frame, on its way up and
+    /// down.
+    rises: f64,
+    falls: f64,
+    floor: Ramp,
     share: Share,
     hold: usize,
     /// Whether the level counts as high, and for how many more frames it does
     /// so without being high.
     high: bool,
     held: usize,
-    level: Level,
+    lowers: Pole,
     ahead: Ahead,
 }
 
@@ -84,22 +107,25 @@ impl Gate {
     pub fn new(settings: &GateSettings, rate: u32) -> Result<Self, SettingError> {
         settings.check()?;
         let rest = if settings.flip {
-            0.0
+            1.0
         } else {
-            settings.floor_db
+            gain(settings.floor_db)
         };
         Ok(Self {
             rate,
             keyed: settings.keyed,
             flip: settings.flip,
-            opens_at: gain(settings.threshold_db),
-            closes_at: gain(settings.threshold_db - settings.return_db),
-            floor_db: glide(settings.floor_db, rate),
+            power: 0.0,
+            opens_at: power(settings.threshold_db),
+            closes_at: power(settings.threshold_db - settings.return_db),
+            rises: left_after_a_frame(RISES_MS, rate),
+            falls: left_after_a_frame(FALLS_MS, rate),
+            floor: glide(gain(settings.floor_db), rate),
             share: Share::new(true, rate),
             hold: frames(settings.hold_ms, rate),
             high: false,
             held: 0,
-            level: Level::new(settings.attack_ms, settings.release_ms, rate, rest),
+            lowers: Pole::new(settings.attack_ms, settings.release_ms, rate, rest, 1e9),
             ahead: Ahead::new(frames(settings.look_ahead_ms, rate)),
         })
     }
@@ -112,13 +138,13 @@ impl Gate {
     /// Fails when a setting is out of range; nothing changes then.
     pub fn set(&mut self, settings: &GateSettings, on: bool) -> Result<(), SettingError> {
         settings.check()?;
-        self.opens_at = gain(settings.threshold_db);
-        self.closes_at = gain(settings.threshold_db - settings.return_db);
-        self.floor_db.set(settings.floor_db);
+        self.opens_at = power(settings.threshold_db);
+        self.closes_at = power(settings.threshold_db - settings.return_db);
+        self.floor.set(gain(settings.floor_db));
         self.hold = frames(settings.hold_ms, self.rate);
         self.held = self.held.min(self.hold);
         self.share.set(on);
-        self.level
+        self.lowers
             .set_speeds(settings.attack_ms, settings.release_ms, self.rate);
         Ok(())
     }
@@ -131,7 +157,20 @@ impl Gate {
 
     /// Whether the level counts as high after a frame with the peak `peak`.
     fn is_high(&mut self, peak: f64) -> bool {
-        if peak >= self.opens_at || (self.high && peak >= self.closes_at) {
+        let now = peak * peak;
+        // A broken frame is left out: an infinite one would stay for ever.
+        if now.is_finite() {
+            let left = if now > self.power {
+                self.rises
+            } else {
+                self.falls
+            };
+            self.power = now + (self.power - now) * left;
+            if self.power < NOTHING {
+                self.power = 0.0;
+            }
+        }
+        if self.power >= self.opens_at || (self.high && self.power >= self.closes_at) {
             self.high = true;
             self.held = self.hold;
         } else if self.held > 0 {
@@ -165,8 +204,8 @@ impl Insert for Gate {
                 l.abs().max(r.abs())
             };
             let open = self.is_high(peak) != self.flip;
-            let floor_db = self.floor_db.tick();
-            let lowers = self.level.towards(if open { 0.0 } else { floor_db });
+            let floor = self.floor.tick();
+            let lowers = self.lowers.towards(if open { 1.0 } else { floor });
             let gain = self.share.of(lowers, 1.0);
             let (out_l, out_r) = self.ahead.next((*l, *r));
             *l = out_l * gain;
@@ -347,6 +386,20 @@ mod tests {
             let after = gains(&mut gate, 0.001, 600 * MS);
             assert!(after[0] == 1.0 && (after[600 * MS - 1] - floor).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn silence_ends_as_nothing() {
+        // A number that never gets to nothing costs a processor many times more.
+        let mut gate = Gate::new(&settings(), RATE).unwrap();
+        gains(&mut gate, 1.0, 100 * MS);
+        gate.process(
+            [&mut vec![0.0; 600 * MS], &mut vec![0.0; 600 * MS]],
+            [&[], &[]],
+        );
+        assert_eq!(gate.power, 0.0);
+        // What the lowest settings open at is far over that.
+        assert!(gain(-124.0).powi(2) > 1e6 * NOTHING);
     }
 
     #[test]
