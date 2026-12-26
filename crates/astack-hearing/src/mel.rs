@@ -57,7 +57,8 @@ impl Mel {
             return None;
         }
         let mean = self.sound.iter().sum::<f32>() / WINDOW as f32;
-        let mut before = self.sound[0] - mean;
+        // The first counts for nothing: the window begins with 0.
+        let mut before = 0.0;
         let shaped = self.frame.iter_mut().zip(&self.sound).zip(&self.shape);
         for ((frame, sample), shape) in shaped {
             let sample = sample - mean;
@@ -86,18 +87,22 @@ impl Mel {
 /// Triangles that are equally wide on the mel scale, each from the middle of
 /// the one before to the middle of the one after.
 fn bands() -> Vec<(usize, Vec<f32>)> {
-    let mel = |hertz: f64| 1127.0 * (1.0 + hertz / 700.0).ln();
+    // Only its ratios count, so the usual factor of 1127 is left out.
+    let mel = |hertz: f64| (1.0 + hertz / 700.0).ln();
     let rate = f64::from(RATE);
     let from = mel(LOWEST);
     let wide = (mel(rate / 2.0) - from) / (BANDS + 1) as f64;
     let band = |band: usize| {
-        let place = |bin: usize| (mel(bin as f64 * rate / FFT as f64) - from) / wide - band as f64;
-        let inside = |bin: &usize| place(*bin) > 0.0 && place(*bin) < 2.0;
-        let bins: Vec<usize> = (0..FFT / 2).filter(inside).collect();
-        let weight = |bin: &usize| (1.0 - (place(*bin) - 1.0).abs()) as f32;
+        let weight = |bin: usize| {
+            let place = (mel(bin as f64 * rate / FFT as f64) - from) / wide;
+            1.0 - (place - (band + 1) as f64).abs()
+        };
+        let inside = (0..FFT).map(|bin| (bin, weight(bin)));
+        let inside: Vec<_> = inside.filter(|(_, weight)| *weight > 0.0).collect();
+        let first = inside.first().map_or(0, |(bin, _)| *bin);
         (
-            bins.first().copied().unwrap_or(0),
-            bins.iter().map(weight).collect(),
+            first,
+            inside.iter().map(|(_, weight)| *weight as f32).collect(),
         )
     };
     (0..BANDS).map(band).collect()

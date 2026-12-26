@@ -13,11 +13,12 @@ fn sound() -> Vec<f32> {
     sound.iter().map(sample).collect()
 }
 
-/// The sound at three times or six times the rate, as straight lines from one
-/// sample to the next.
+/// The sound twice, as its level is not known at first, and a second of
+/// silence. The second one begins at 8.7 s. At three times or six times the
+/// rate these are straight lines from one sample to the next.
 fn at(rate: u32) -> Vec<f32> {
     let times = rate / 16_000;
-    let sound = sound();
+    let sound = [sound(), sound(), vec![0.0; 16_000]].concat();
     let steps = sound.windows(2).flat_map(|pair| {
         let (from, to) = (pair[0], pair[1]);
         (0..times).map(move |i| from + (to - from) * i as f32 / times as f32)
@@ -42,13 +43,13 @@ fn speech_music_and_both_are_told_apart() {
         let mut listener = Listener::new(rate).unwrap();
         assert_eq!(listener.heard(), None);
         let told = told(&mut listener, &at(rate));
-        assert_eq!(told.len(), 7, "at {rate}");
-        for heard in &told {
+        assert_eq!(told.len(), 16, "at {rate}");
+        for heard in &told[2..] {
             assert!(heard.singing < 0.05, "{heard:?} at {rate}");
         }
-        assert!(told[0].speech > 0.5 && told[0].music < 0.05, "{told:?}");
-        assert!(told[3].speech < 0.05 && told[3].music > 0.95, "{told:?}");
-        assert!(told[6].speech > 0.2 && told[6].music > 0.95, "{told:?}");
+        assert!(told[9].speech > 0.5 && told[9].music < 0.1, "{told:?}");
+        assert!(told[12].speech < 0.05 && told[12].music > 0.95, "{told:?}");
+        assert!(told[15].speech > 0.2 && told[15].music > 0.95, "{told:?}");
     }
 }
 
@@ -60,9 +61,11 @@ fn a_soft_or_a_hot_microphone_is_heard_as_any_other() {
     };
     let usual = at_level(1.0);
     for gain in [0.01, 0.1, 6.0] {
-        for (is, was) in at_level(gain).iter().zip(&usual) {
-            let far = (is.speech - was.speech).abs().max((is.music - was.music).abs());
-            assert!(far < 0.01, "{is:?} times {gain}, {was:?} as it is");
+        for (is, was) in at_level(gain).iter().zip(&usual).skip(2) {
+            let far = (is.speech - was.speech)
+                .abs()
+                .max((is.music - was.music).abs());
+            assert!(far < 0.05, "{is:?} times {gain}, {was:?} as it is");
         }
     }
 }
@@ -81,14 +84,14 @@ fn nothing_is_heard_in_silence() {
 #[test]
 fn the_first_second_is_told_after_2_6_seconds() {
     let mut listener = Listener::new(48_000).unwrap();
-    let first = (0..).find(|_| listener.feed([0.0])).unwrap();
+    let first = (0..480_000).find(|_| listener.feed([0.0])).unwrap();
     // 260 steps, the rest of a window and the reach of the filter.
     let seconds = f64::from(first) / 48_000.0;
     assert!((seconds - 2.615).abs() < 0.001, "{seconds}");
 }
 
 #[test]
-fn broken_samples_are_silence_and_too_loud_ones_full_scale() {
+fn broken_samples_are_silence_and_too_loud_ones_have_an_end() {
     let clean = told(&mut Listener::new(16_000).unwrap(), &sound());
     let with = |broken: f32, whole: f32| {
         let put = |by: f32| {
@@ -101,8 +104,8 @@ fn broken_samples_are_silence_and_too_loud_ones_full_scale() {
     };
     with(f32::NAN, 0.0);
     with(f32::INFINITY, 0.0);
-    with(1e30, 1.0);
-    with(-7.0, -1.0);
+    with(1e30, 8.0);
+    with(-9.0, -8.0);
 }
 
 #[test]

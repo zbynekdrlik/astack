@@ -8,6 +8,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
     let file = arguments.next().ok_or("which file?")?;
     let every: u32 = arguments.next().map_or(Ok(15), |every| every.parse())?;
+    if every == 0 {
+        return Err("a line for every 0 seconds?".into());
+    }
     let mut wav = hound::WavReader::open(file)?;
     let spec = wav.spec();
     let full = match spec.sample_format {

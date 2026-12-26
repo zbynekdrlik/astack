@@ -9,8 +9,8 @@ pub const RATE: u32 = 16_000;
 const PLACES: usize = 320;
 /// So many samples of the output the filter reaches to each side, and up to
 /// this frequency it lets the sound through.
-const REACH: f64 = 24.0;
-const EDGE: f64 = 7_600.0;
+const REACH: f64 = 48.0;
+const EDGE: f64 = 7_800.0;
 /// The shape of Kaiser's window, for some 80 dB.
 const KAISER: f64 = 7.857;
 
@@ -90,8 +90,9 @@ fn sinc(x: f64) -> f64 {
     }
 }
 
+/// Kaiser's window, but for a factor.
 fn kaiser(x: f64) -> f64 {
-    bessel(KAISER * (1.0 - x * x).max(0.0).sqrt()) / bessel(KAISER)
+    bessel(KAISER * (1.0 - x * x).max(0.0).sqrt())
 }
 
 /// The modified Bessel function of order 0.
@@ -141,12 +142,12 @@ mod tests {
     fn what_the_network_hears_is_kept_and_the_rest_is_gone() {
         for rate in [16_000, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000] {
             let mut resampler = Resampler::new(rate);
-            for hertz in [100.0, 1_000.0, 6_500.0] {
+            for hertz in [100.0, 1_000.0, 7_200.0] {
                 let (is, rest) = strength(&tone(&mut resampler, hertz), hertz);
                 assert!((is - 1.0).abs() < 0.001, "{is} of {hertz} Hz at {rate}");
                 assert!(rest < 0.000_3, "{rest} beside {hertz} Hz at {rate}");
             }
-            for hertz in [9_000.0, 15_000.0, 21_000.0] {
+            for hertz in [8_400.0, 15_000.0, 21_000.0] {
                 if hertz < f64::from(rate) / 2.0 {
                     let out = tone(&mut resampler, hertz);
                     let most = out.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
@@ -168,7 +169,7 @@ mod tests {
             let middle = out.iter().enumerate().map(|(i, x)| i as f64 * x);
             let middle = middle.sum::<f64>() / all;
             // Half a second, and the reach of the filter.
-            assert!((middle - 8_023.0).abs() < 1.5, "{middle} at {rate}");
+            assert!((middle - 8_047.0).abs() < 1.5, "{middle} at {rate}");
             assert!(
                 (all - f64::from(RATE) / f64::from(rate)).abs() < 0.001,
                 "{all}"

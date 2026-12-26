@@ -3,8 +3,16 @@
 //! Each second it says how much there was of each, from 0 to 1. They do not
 //! exclude each other: a song with a band is singing and music, a prayer over
 //! soft keys is speech and music, a band alone is only music, and applause or a
-//! quiet room is none of them. How loud it was does not say it;
+//! quiet room is none of them. How loud it was it does not say;
 //! `astack-loudness` does.
+//!
+//! The numbers are how sure the network was, as the mean of the second. Speech
+//! has gaps between its words, so a second of clear speech is often under 0.5:
+//! take the mean of some five seconds. The input may be soft or hot, from some
+//! -60 dB of full scale up: it is brought to one level for the network, within
+//! half a second when it becomes louder and some ten when it becomes softer.
+//! Under -70 dB is a pause. After the start it takes a second or two until the
+//! level is known.
 //!
 //! What it says is of the second that ended 1.6 seconds ago, because it needs to
 //! hear what comes after. So it is for what may take its time, as which loudness
@@ -22,6 +30,7 @@
 
 #![forbid(unsafe_code)]
 
+mod level;
 mod mel;
 mod network;
 mod resample;
@@ -29,14 +38,17 @@ mod resample;
 use astack_core::SettingError;
 use astack_core::setting::check;
 
+use crate::level::Level;
 use crate::mel::Mel;
 use crate::network::Network;
 use crate::resample::Resampler;
 
 /// The network gives an answer so many times a second.
 const A_SECOND: u32 = 100;
+/// Nothing is louder than this, 18 dB over full scale, but a broken sample.
+const LOUDEST: f32 = 8.0;
 
-/// How much there was of each in one second, from 0 to 1.
+/// How sure the network was in one second, on the average, from 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Heard {
     /// Somebody speaks, also over music.
@@ -50,6 +62,7 @@ pub struct Heard {
 /// Listens to one sound.
 pub struct Listener {
     resampler: Resampler,
+    level: Level,
     mel: Mel,
     network: Network,
     /// What this second had so far, and how many answers that is.
@@ -68,6 +81,7 @@ impl Listener {
         check(&[("a rate (Hz) of", f64::from(rate), 16_000.0, 384_000.0)])?;
         Ok(Self {
             resampler: Resampler::new(rate),
+            level: Level::new(),
             mel: Mel::new(),
             network: Network::new(),
             sum: [0.0; 3],
@@ -82,10 +96,10 @@ impl Listener {
     pub fn feed(&mut self, samples: impl IntoIterator<Item = f32>) -> bool {
         let mut judged = false;
         for sample in samples {
-            // A broken sample is silence, and nothing is louder than full scale.
+            // A broken sample is silence or as loud as a hot one.
             let whole = if sample.is_finite() { sample } else { 0.0 };
-            let answer = (self.resampler.push(whole.clamp(-1.0, 1.0)))
-                .and_then(|sample| self.mel.push(sample))
+            let answer = (self.resampler.push(whole.clamp(-LOUDEST, LOUDEST)))
+                .and_then(|sample| self.mel.push(self.level.push(sample)))
                 .and_then(|bands| self.network.push(bands));
             if let Some(answer) = answer {
                 judged |= self.count(answer);
@@ -104,6 +118,7 @@ impl Listener {
     /// heard before is forgotten.
     pub fn restart(&mut self) {
         self.resampler.clear();
+        self.level.clear();
         self.mel.clear();
         self.network.clear();
         self.sum = [0.0; 3];
