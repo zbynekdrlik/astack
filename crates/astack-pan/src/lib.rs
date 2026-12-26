@@ -1,6 +1,6 @@
-//! Pan laws. [`constant_power`] is the one to use. [`reaper`] is there for mixes
-//! made on it; it puts a sound in the same place, only its volume differs, and
-//! [`reaper::to_constant_power`] says by how much.
+//! Pan. Everything plays on [`constant_power`]. Mixes made on REAPER's law move
+//! over with [`reaper::to_constant_power`]: that law puts a sound in the same
+//! place, only its volume differs.
 //!
 //! Nothing here allocates, locks, waits or can panic.
 
@@ -19,4 +19,4 @@ pub mod constant_power;
 mod gain;
 pub mod reaper;
 
-pub use gain::{Law, StereoGain, mono_downmix};
+pub use gain::mono_downmix;

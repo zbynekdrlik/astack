@@ -3,7 +3,8 @@
 //! the allocator.
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, reset_violation_count, violation_count};
-use astack_pan::reaper::{StereoGain, gains, mono_downmix, send_gains};
+use astack_pan::constant_power::{StereoGain, gains};
+use astack_pan::{mono_downmix, reaper};
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -33,8 +34,8 @@ fn gains_do_not_allocate() {
             let (a, b) = g.tick();
             acc += a + b;
         }
-        let (gl, gr) = send_gains(0.8, false, 0.25);
-        acc += mono_downmix(0.1, 0.2, gl, gr) + gains(0.7).0;
+        let (gl, gr) = gains(0.25);
+        acc += mono_downmix(0.1, 0.2, gl, gr) + reaper::to_constant_power(0.7);
         assert!(acc.is_finite());
     });
 }

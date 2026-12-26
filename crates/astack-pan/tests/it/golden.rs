@@ -3,7 +3,8 @@
 use std::fs;
 use std::path::Path;
 
-use astack_pan::reaper::{gains, mono_downmix, send_gains};
+use astack_pan::mono_downmix;
+use astack_pan::reaper::gains;
 use serde_json::Value;
 
 /// The rows measured for the law `name`.
@@ -88,8 +89,9 @@ fn pan_dependent_renders_match_the_law() {
                     vec![(v * tl * sl, 0.0), (0.0, v * tr * sr)]
                 }
                 "send_vol" => {
-                    let (l, r) = send_gains(p["vol"].as_f64().unwrap(), false, 0.0);
-                    vec![(0.5 * l, 0.5 * r)]
+                    let (l, r) = gains(0.0);
+                    let v = p["vol"].as_f64().unwrap();
+                    vec![(0.5 * (v * l), 0.5 * (v * r))]
                 }
                 _ => {
                     let (l, r) = gains(pan);
@@ -126,11 +128,9 @@ fn mono_downmix_matches_the_measured_law() {
     let mut worst = 0.0f64;
     for row in rows {
         let p = &row["params"];
-        let (gl, gr) = send_gains(
-            p["vol"].as_f64().unwrap(),
-            false,
-            p["pan"].as_f64().unwrap(),
-        );
+        let vol = p["vol"].as_f64().unwrap();
+        let (l, r) = gains(p["pan"].as_f64().unwrap());
+        let (gl, gr) = (vol * l, vol * r);
         // Stereo source: L impulse at k0, R impulse at k2; dual mono: both at k0.
         let (k0, k2) = if p["source"] == "st" {
             (
