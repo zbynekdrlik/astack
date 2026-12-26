@@ -39,7 +39,8 @@ fn is(gain: f64, wanted: f64) {
 #[test]
 fn a_new_speaker_is_brought_to_the_near_end_of_the_range() {
     let mut it = rider();
-    is(after(&mut it, 3, TALK, -26.0), 0.0);
+    // Two seconds are left out, three more make the first words.
+    is(after(&mut it, 5, TALK, -26.0), 0.0);
     is(after(&mut it, 1, TALK, -26.0), 1.0);
     is(after(&mut it, 5, TALK, -26.0), 6.0);
     is(after(&mut it, 600, TALK, -26.0), 6.0);
@@ -54,7 +55,7 @@ fn a_speaker_is_new_for_fifteen_seconds() {
     })
     .unwrap();
     // Twelve fast steps from the fourth second on, then slow ones.
-    is(after(&mut it, 15, TALK, -40.0), 12.0);
+    is(after(&mut it, 2 + 15, TALK, -40.0), 12.0);
     is(after(&mut it, 1, TALK, -40.0), 12.2);
     is(after(&mut it, 100, TALK, -40.0), 20.0);
 }
@@ -120,7 +121,7 @@ fn a_pause_and_what_is_neither_change_nothing() {
 #[test]
 fn the_first_song_is_led_slowly_up() {
     let mut it = rider();
-    is(after(&mut it, 10, SONG, -20.0), 0.5);
+    is(after(&mut it, 2 + 10, SONG, -20.0), 0.5);
     is(after(&mut it, 10, SONG, -20.0), 1.0);
     is(after(&mut it, 200, SONG, -20.0), 5.0);
 }
@@ -128,16 +129,16 @@ fn the_first_song_is_led_slowly_up() {
 #[test]
 fn a_loud_song_goes_slowly_down_and_what_is_far_too_loud_fast() {
     let mut it = rider();
-    is(after(&mut it, 10, SONG, -10.0), -0.5);
+    is(after(&mut it, 2 + 10, SONG, -10.0), -0.5);
     is(after(&mut it, 200, SONG, -10.0), -2.5);
     // 6.5 LU over the range: fast to 3 over it, then slowly.
     let mut it = rider();
-    is(after(&mut it, 3, SONG, -6.0), -3.0);
+    is(after(&mut it, 2 + 3, SONG, -6.0), -3.0);
     is(after(&mut it, 1, SONG, -6.0), -3.5);
     is(after(&mut it, 10, SONG, -6.0), -4.0);
     is(after(&mut it, 200, SONG, -6.0), -6.5);
     // Nothing is louder than 0.
-    is(after(&mut rider(), 60, SONG, 10.0), -12.0);
+    is(after(&mut rider(), 100, SONG, 10.0), -12.0);
 }
 
 #[test]
@@ -171,7 +172,7 @@ fn nothing_is_added_while_it_is_quiet() {
 #[test]
 fn nothing_is_added_while_it_is_loud_enough() {
     let mut it = rider();
-    is(after(&mut it, 60, SONG, -20.0), 3.0);
+    is(after(&mut it, 2 + 60, SONG, -20.0), 3.0);
     // With the gain it is in the range now, though the song was under it.
     after(&mut it, 6, SONG, -16.0);
     let before = it.gain_db();
@@ -203,6 +204,7 @@ fn a_loud_song_after_a_soft_one_does_not_begin_too_loud() {
     let mut it = rider();
     is(after(&mut it, 500, SONG, -26.0), 11.0);
     is(after(&mut it, 100, TALK, -19.0), 1.0);
+    after(&mut it, 3, SONG, -13.0);
     for _ in 0..120 {
         let out = it.second(SONG, -13.0) - 13.0;
         assert!(out < -12.4, "{out}");
@@ -213,7 +215,7 @@ fn a_loud_song_after_a_soft_one_does_not_begin_too_loud() {
 fn a_song_that_breaks_out_of_a_soft_beginning_is_caught() {
     let mut it = rider();
     is(after(&mut it, 100, TALK, -29.0), 9.0);
-    is(after(&mut it, 28, SONG, -26.0), 9.0 + 28.0 * 0.05);
+    is(after(&mut it, 2 + 28, SONG, -26.0), 9.0 + 28.0 * 0.05);
     after(&mut it, 20, SONG, -12.0);
     let out = it.gain_db() - 12.0;
     assert!(out < -9.4, "{out}");
@@ -343,4 +345,33 @@ fn a_loud_song_after_a_loud_lift_goes_down_at_once() {
     is(after(&mut it, 100, TALK, -28.0), 8.0);
     is(after(&mut it, 1, SONG, -13.0), 7.0);
     is(after(&mut it, 7, SONG, -13.0), 0.0);
+}
+
+#[test]
+fn a_speaker_does_not_go_to_the_gain_of_music() {
+    let mut it = rider();
+    is(after(&mut it, 300, SONG, -18.0), 3.0);
+    is(after(&mut it, 100, TALK, -28.0), 8.0);
+    after(&mut it, 10, None, -60.0);
+    is(after(&mut it, 2, TALK, -28.0), 8.0);
+}
+
+#[test]
+fn back_at_its_gain_a_climax_is_a_climax() {
+    let mut it = rider();
+    is(after(&mut it, 100, SONG, -14.0), 0.0);
+    after(&mut it, 60, TALK, -19.0);
+    is(after(&mut it, 10, SONG, -14.0), 0.0);
+    is(after(&mut it, 10, SONG, -11.0), 0.0);
+}
+
+#[test]
+fn a_way_back_that_is_not_allowed_ends_after_thirty_seconds() {
+    let mut it = rider();
+    is(after(&mut it, 500, SONG, -26.0), 11.0);
+    after(&mut it, 60, TALK, -19.0);
+    after(&mut it, 2 + 29, SONG, -13.0);
+    is(it.music_had.unwrap(), 11.0);
+    after(&mut it, 1, SONG, -13.0);
+    is(it.music_had.unwrap(), 0.5);
 }

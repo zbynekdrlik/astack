@@ -11,9 +11,9 @@
 //! Speech and music have a range each, not a number. Within it nothing moves.
 //!
 //! - **Speech** is judged by its last 30 seconds, gaps between the words left
-//!   out, and led back at 0.2 dB a second up and 0.3 down. When it begins, also
-//!   after something else or nothing, it may be another speaker: for 15 seconds
-//!   it goes at 1 dB a second to where this one belongs.
+//!   out, and led back at 0.2 dB a second up and 0.3 down. When it begins after
+//!   music or 5 seconds of nothing, it may be another speaker: for 15 seconds it
+//!   goes at 1 dB a second to where this one belongs.
 //! - **Music** is judged by the full passages of its last two and a half
 //!   minutes, so a quiet verse or a climax does not count as the loudness of the
 //!   song. It is led at 0.05 dB a second, and nothing is added while it is quiet
@@ -21,7 +21,7 @@
 //!   that goes on softly for more than two minutes is taken for soft music and
 //!   led up. What comes out more than 3 LU over the range for some seconds is no
 //!   climax and goes down at 1 dB a second. A limiter belongs behind it.
-//! - **When music begins** after something else it goes at 1 dB a second back to
+//! - **When music begins**, after the same, it goes at 1 dB a second back to
 //!   the gain the last music had, as far as what plays now allows. The very
 //!   first music is led slowly up, as a song may begin softly.
 //! - **In a pause** and while nothing is told the gain stays, even when the
@@ -53,11 +53,19 @@ use crate::lasting::Lasting;
 const PAUSE: f64 = -50.0;
 /// Nothing is louder than this, in LUFS, but a broken sample.
 const LOUDEST: f64 = 0.0;
+/// After a change the loudness of three seconds holds the sound before it for
+/// so many.
+const SETTLES: u32 = 2;
+/// After so many seconds of nothing the same kind begins anew.
+const AWAY: u32 = 5;
 /// The pace towards a new sound, in dB a second.
 const FAST: f64 = 1.0;
 /// So many seconds a speaker is new, and judged from this one on.
 const FRESH: u32 = 15;
 const FIRST_WORDS: u32 = 4;
+/// After so many seconds the way back to the gain of the last music ends, as far
+/// as it came.
+const WAY: u32 = 30;
 /// Up and down else, in dB a second.
 const SPEECH: (f64, f64) = (0.2, 0.3);
 const MUSIC: (f64, f64) = (0.05, 0.05);
@@ -120,9 +128,14 @@ pub struct Rider {
     settings: RiderSettings,
     speech: Lasting<30>,
     music: Lasting<150>,
-    /// The kind of the last second, and how many of it counted.
+    /// What was told last, and how many seconds are still to be left out.
+    told: Option<Kind>,
+    settles: u32,
+    /// The kind that is followed, how many seconds of it counted, and for how
+    /// many nothing was told since.
     last: Option<Kind>,
     lasts: u32,
+    away: u32,
     /// The gain now, in dB.
     gain: f64,
     /// The gain music had last, and whether it is still on the way back to it.
@@ -140,8 +153,11 @@ impl Rider {
             settings: *settings,
             speech: Lasting::new(),
             music: Lasting::new(),
+            told: None,
+            settles: 0,
             last: None,
             lasts: 0,
+            away: 0,
             gain: 0.0,
             music_had: None,
             returns: false,
@@ -169,16 +185,33 @@ impl Rider {
     /// should not move the gain (applause, a video, all muted), and the
     /// loudness of the last three seconds (short-term) before the gain, in
     /// LUFS. Gives the gain in dB.
+    ///
+    /// After a change the first two seconds are left out, as that loudness still
+    /// holds the sound before it. Two speakers in a row are told apart only by
+    /// what is between them, so a silence should be told as nothing.
     pub fn second(&mut self, kind: Option<Kind>, loudness: f64) -> f64 {
-        if self.last != kind {
-            self.last = kind;
+        if self.told != kind {
+            self.told = kind;
+            self.settles = SETTLES;
+        }
+        let Some(kind) = kind else {
+            self.away = self.away.saturating_add(1);
+            return self.gain;
+        };
+        if self.last != Some(kind) || self.away >= AWAY {
+            self.last = Some(kind);
             self.lasts = 0;
             self.speech.clear();
-            self.returns = self.music_had.is_some();
+            self.returns = kind == Kind::Music && self.music_had.is_some();
         }
-        if let Some(kind) = kind
-            && loudness > PAUSE
-        {
+        self.away = 0;
+        if self.settles > 0 {
+            self.settles -= 1;
+            // Down it goes at once, that needs no loudness.
+            if let Some(had) = self.music_had.filter(|_| self.returns) {
+                self.gain = had.clamp(self.gain - FAST, self.gain);
+            }
+        } else if loudness > PAUSE {
             let now = loudness.min(LOUDEST);
             self.lasts = self.lasts.saturating_add(1);
             let (to, up, down) = match kind {
@@ -188,7 +221,7 @@ impl Rider {
             let to = to.clamp(-self.settings.most_db, self.settings.most_db);
             self.gain = to.clamp(self.gain - down, self.gain + up);
             if kind == Kind::Music {
-                self.returns &= self.gain != to;
+                self.returns &= self.music_had != Some(self.gain) && self.lasts < WAY;
                 if !self.returns {
                     self.music_had = Some(self.gain);
                 }
