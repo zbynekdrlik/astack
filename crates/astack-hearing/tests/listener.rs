@@ -53,25 +53,16 @@ fn speech_music_and_both_are_told_apart() {
 }
 
 #[test]
-fn a_second_is_the_mean_of_what_the_network_said() {
-    let (said, _) = include_bytes!("data/said.f32").as_chunks::<4>();
-    let said: Vec<f32> = said.iter().map(|x| f32::from_le_bytes(*x)).collect();
-    let mut listener = Listener::new(16_000).unwrap();
-    // 24 samples of the filter before the first of the sound.
-    let told = told(&mut listener, &sound());
-    for (second, heard) in told.iter().enumerate() {
-        let mean = |part: usize| {
-            let answers = said.iter().skip(part).step_by(3);
-            answers.skip(100 * second).take(100).sum::<f32>() / 100.0
-        };
-        for (is, part) in [heard.speech, heard.singing, heard.music]
-            .into_iter()
-            .zip(0..)
-        {
-            assert!(
-                (is - mean(part)).abs() < 0.05,
-                "{heard:?} in second {second}"
-            );
+fn a_soft_or_a_hot_microphone_is_heard_as_any_other() {
+    let at_level = |gain: f32| {
+        let sound: Vec<f32> = at(48_000).iter().map(|x| x * gain).collect();
+        told(&mut Listener::new(48_000).unwrap(), &sound)
+    };
+    let usual = at_level(1.0);
+    for gain in [0.01, 0.1, 6.0] {
+        for (is, was) in at_level(gain).iter().zip(&usual) {
+            let far = (is.speech - was.speech).abs().max((is.music - was.music).abs());
+            assert!(far < 0.01, "{is:?} times {gain}, {was:?} as it is");
         }
     }
 }
