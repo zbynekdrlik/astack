@@ -30,14 +30,14 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    /// A limiter at `ceiling` (linear) that looks `ahead` frames ahead (at
+    /// A limiter at `ceiling` (linear, not under 0) that looks `ahead` frames ahead (at
     /// least one), for sound at `rate`.
     #[must_use]
     pub fn new(rate: u32, ceiling: f64, ahead: usize) -> Self {
         let ahead = ahead.max(1);
         let window = ahead.saturating_add(1);
         Self {
-            ceiling,
+            ceiling: ceiling.max(0.0),
             back: 1.0 - left_after_a_frame(RELEASE_MS, rate),
             asked: 1.0,
             ahead: Ahead::new(ahead),

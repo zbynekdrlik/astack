@@ -93,6 +93,11 @@ fn flush(x: f64) -> f64 {
     if x.abs() < NOTHING { 0.0 } else { x }
 }
 
+/// A sample that is no number, or an infinite one, would stay in the filters.
+fn whole(x: f64) -> f64 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
 /// Measures the loudness of one stereo sound over the last 400 ms and over the
 /// last three seconds, and that of the voice in them.
 pub struct LoudnessWindow {
@@ -127,10 +132,10 @@ impl LoudnessWindow {
         }
     }
 
-    /// Takes more of the sound.
+    /// Takes more of the sound; a broken sample counts as silence.
     pub fn feed<S: Copy + Into<f64>>(&mut self, left: &[S], right: &[S]) {
         for (l, r) in left.iter().zip(right) {
-            let weighted = self.head.next([(*l).into(), (*r).into()]);
+            let weighted = self.head.next([whole((*l).into()), whole((*r).into())]);
             let [l, r] = self.low_cut.next(weighted);
             self.energy += l * l + r * r;
             self.frames += 1;

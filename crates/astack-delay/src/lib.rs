@@ -72,7 +72,7 @@ impl Delay {
             asked: 0,
             moving: None,
             move_frames: u32::try_from(MOVE_MS * ms).unwrap_or(u32::MAX).max(1),
-            fade: (FADE_MS * ms) as u64,
+            fade: (FADE_MS * ms).max(1) as u64,
         }
     }
 
