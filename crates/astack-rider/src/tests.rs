@@ -169,6 +169,16 @@ fn nothing_is_added_while_it_is_quiet() {
 }
 
 #[test]
+fn nothing_is_added_while_it_is_loud_enough() {
+    let mut it = rider();
+    is(after(&mut it, 60, SONG, -20.0), 3.0);
+    // With the gain it is in the range now, though the song was under it.
+    after(&mut it, 6, SONG, -16.0);
+    let before = it.gain_db();
+    is(after(&mut it, 5, SONG, -16.0), before);
+}
+
+#[test]
 fn a_quiet_verse_of_a_song_that_is_too_loud_is_still_led_down() {
     let mut it = rider();
     after(&mut it, 20, SONG, -8.0);
