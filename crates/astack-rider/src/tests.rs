@@ -1,0 +1,402 @@
+use assert_no_alloc::{AllocDisabler, assert_no_alloc, violation_count};
+
+use super::*;
+
+#[global_allocator]
+static ALLOCATOR: AllocDisabler = AllocDisabler;
+
+const SETTINGS: RiderSettings = RiderSettings {
+    speech: Range {
+        from_lufs: -20.0,
+        to_lufs: -18.0,
+    },
+    music: Range {
+        from_lufs: -15.0,
+        to_lufs: -12.5,
+    },
+    most_db: 12.0,
+};
+const TALK: Option<Kind> = Some(Kind::Speech);
+const SONG: Option<Kind> = Some(Kind::Music);
+
+fn rider() -> Rider {
+    Rider::new(&SETTINGS).unwrap()
+}
+
+/// So many seconds of one sound; the gain after them.
+fn after(it: &mut Rider, seconds: u32, kind: Option<Kind>, loudness: f64) -> f64 {
+    for _ in 0..seconds {
+        it.second(kind, loudness);
+    }
+    it.gain_db()
+}
+
+#[track_caller]
+fn is(gain: f64, wanted: f64) {
+    assert!((gain - wanted).abs() < 1e-6, "{gain} dB, not {wanted}");
+}
+
+#[test]
+fn a_new_speaker_is_brought_to_the_near_end_of_the_range() {
+    let mut it = rider();
+    // Two seconds are left out, three more make the first words.
+    is(after(&mut it, 5, TALK, -26.0), 0.0);
+    is(after(&mut it, 1, TALK, -26.0), 1.0);
+    is(after(&mut it, 5, TALK, -26.0), 6.0);
+    is(after(&mut it, 600, TALK, -26.0), 6.0);
+    is(after(&mut rider(), 60, TALK, -10.0), -8.0);
+}
+
+#[test]
+fn a_speaker_is_new_for_fifteen_seconds() {
+    let mut it = Rider::new(&RiderSettings {
+        most_db: 20.0,
+        ..SETTINGS
+    })
+    .unwrap();
+    // Twelve fast steps from the fourth second on, then slow ones.
+    is(after(&mut it, 2 + 15, TALK, -40.0), 12.0);
+    is(after(&mut it, 1, TALK, -40.0), 12.2);
+    is(after(&mut it, 100, TALK, -40.0), 20.0);
+}
+
+#[test]
+fn within_the_range_nothing_moves() {
+    for loudness in [-20.0, -19.0, -18.0] {
+        is(after(&mut rider(), 100, TALK, loudness), 0.0);
+    }
+    for loudness in [-15.0, -13.0, -12.5] {
+        is(after(&mut rider(), 100, SONG, loudness), 0.0);
+    }
+}
+
+#[test]
+fn a_speaker_who_changes_is_followed_slowly() {
+    for (loudness, wait, way) in [(-30.0, 25, 0.2), (-10.0, 12, -0.3)] {
+        let mut it = rider();
+        after(&mut it, 60, TALK, -19.0);
+        // Until the mean of 30 seconds is far off.
+        after(&mut it, wait, TALK, loudness);
+        let before = it.gain_db();
+        is(after(&mut it, 5, TALK, loudness), before + 5.0 * way);
+    }
+}
+
+#[test]
+fn speech_is_judged_without_the_gaps() {
+    let mut it = rider();
+    for _ in 0..30 {
+        after(&mut it, 2, TALK, -25.0);
+        after(&mut it, 1, TALK, -45.0);
+    }
+    is(it.gain_db(), 5.0);
+}
+
+#[test]
+fn after_a_pause_it_may_be_another_speaker() {
+    for (before, loudness) in [(-29.0, -15.0), (-12.0, -28.0)] {
+        for kind in [None, SONG] {
+            let mut it = rider();
+            after(&mut it, 60, TALK, before);
+            after(&mut it, 60, kind, -70.0);
+            after(&mut it, 30, TALK, loudness);
+            let out = it.gain_db() + loudness;
+            assert!((-20.1..-17.9).contains(&out), "{out}");
+        }
+    }
+}
+
+#[test]
+fn a_pause_and_what_is_neither_change_nothing() {
+    let mut it = rider();
+    is(after(&mut it, 60, TALK, -26.0), 6.0);
+    is(after(&mut it, 60, TALK, -50.0), 6.0);
+    is(after(&mut it, 60, TALK, -26.0), 6.0);
+    is(after(&mut it, 60, None, -60.0), 6.0);
+    is(after(&mut it, 60, None, -8.0), 6.0);
+    // From just over the pause it counts.
+    is(after(&mut it, 60, TALK, -49.9), 12.0);
+}
+
+#[test]
+fn the_first_song_is_led_slowly_up() {
+    let mut it = rider();
+    is(after(&mut it, 2 + 10, SONG, -20.0), 0.5);
+    is(after(&mut it, 10, SONG, -20.0), 1.0);
+    is(after(&mut it, 200, SONG, -20.0), 5.0);
+}
+
+#[test]
+fn a_loud_song_goes_slowly_down_and_what_is_far_too_loud_fast() {
+    let mut it = rider();
+    is(after(&mut it, 2 + 10, SONG, -10.0), -0.5);
+    is(after(&mut it, 200, SONG, -10.0), -2.5);
+    // 6.5 LU over the range: fast to 3 over it, then slowly.
+    let mut it = rider();
+    is(after(&mut it, 2 + 3, SONG, -6.0), -3.0);
+    is(after(&mut it, 1, SONG, -6.0), -3.5);
+    is(after(&mut it, 10, SONG, -6.0), -4.0);
+    is(after(&mut it, 200, SONG, -6.0), -6.5);
+    // Nothing is louder than 0.
+    is(after(&mut rider(), 100, SONG, 10.0), -12.0);
+}
+
+#[test]
+fn a_quiet_verse_falls_and_a_climax_stays() {
+    let mut it = rider();
+    is(after(&mut it, 150, SONG, -16.0), 1.0);
+    // A verse 10 LU softer: the full passages are still those of the chorus.
+    is(after(&mut it, 60, SONG, -26.0), 1.0);
+    // Half a minute that is 4 LU louder.
+    after(&mut it, 100, SONG, -16.0);
+    is(after(&mut it, 25, SONG, -12.0), 1.0);
+}
+
+#[test]
+fn nothing_is_added_while_it_is_quiet() {
+    let mut it = rider();
+    after(&mut it, 60, SONG, -20.0);
+    // 3 LU under the full passages is not quiet, 5 LU is.
+    let before = it.gain_db();
+    is(after(&mut it, 10, SONG, -23.0), before + 0.5);
+    after(&mut it, 8, SONG, -25.0);
+    let before = it.gain_db();
+    is(after(&mut it, 5, SONG, -25.0), before);
+    // Until the full passages are forgotten.
+    let mut it = rider();
+    after(&mut it, 20, SONG, -14.0);
+    is(after(&mut it, 50, SONG, -19.0), 0.0);
+    assert!(after(&mut it, 100, SONG, -19.0) > 2.0);
+}
+
+#[test]
+fn nothing_is_added_while_it_is_loud_enough() {
+    let mut it = rider();
+    is(after(&mut it, 2 + 60, SONG, -20.0), 3.0);
+    // With the gain it is in the range now, though the song was under it.
+    after(&mut it, 6, SONG, -16.0);
+    let before = it.gain_db();
+    is(after(&mut it, 5, SONG, -16.0), before);
+}
+
+#[test]
+fn a_quiet_verse_of_a_song_that_is_too_loud_is_still_led_down() {
+    let mut it = rider();
+    after(&mut it, 20, SONG, -8.0);
+    after(&mut it, 8, SONG, -14.0);
+    let before = it.gain_db();
+    is(after(&mut it, 5, SONG, -14.0), before - 0.25);
+}
+
+#[test]
+fn music_comes_back_to_its_gain() {
+    let mut it = rider();
+    is(after(&mut it, 300, SONG, -18.0), 3.0);
+    is(after(&mut it, 100, TALK, -28.0), 8.0);
+    // It begins softly: 1 dB a second to 3 dB, and nothing is added.
+    is(after(&mut it, 2 + 1, SONG, -26.0), 7.0);
+    is(after(&mut it, 4, SONG, -26.0), 3.0);
+    is(after(&mut it, 60, SONG, -26.0), 3.0);
+}
+
+#[test]
+fn a_loud_song_after_a_soft_one_does_not_begin_too_loud() {
+    let mut it = rider();
+    is(after(&mut it, 500, SONG, -26.0), 11.0);
+    is(after(&mut it, 100, TALK, -19.0), 1.0);
+    after(&mut it, 3, SONG, -13.0);
+    for _ in 0..120 {
+        let out = it.second(SONG, -13.0) - 13.0;
+        assert!(out < -12.4, "{out}");
+    }
+}
+
+#[test]
+fn a_song_that_breaks_out_of_a_soft_beginning_is_caught() {
+    let mut it = rider();
+    is(after(&mut it, 100, TALK, -29.0), 9.0);
+    is(after(&mut it, 2 + 28, SONG, -26.0), 9.0 + 28.0 * 0.05);
+    after(&mut it, 20, SONG, -12.0);
+    let out = it.gain_db() - 12.0;
+    assert!(out < -9.4, "{out}");
+}
+
+#[test]
+fn a_long_way_back_and_a_short_song_do_not_spoil_the_gain_of_music() {
+    let mut it = rider();
+    is(after(&mut it, 500, SONG, -2.0), -10.5);
+    is(after(&mut it, 100, TALK, -32.0), 12.0);
+    // Ten seconds of music on the way, then speech again.
+    is(after(&mut it, 2 + 10, SONG, -2.0), 2.0);
+    is(after(&mut it, 100, TALK, -32.0), 12.0);
+    is(after(&mut it, 2 + 23, SONG, -2.0), -10.5);
+}
+
+#[test]
+fn new_settings_are_gone_to_and_wrong_ones_refused() {
+    let mut it = rider();
+    is(after(&mut it, 60, TALK, -26.0), 6.0);
+    let mut settings = SETTINGS;
+    settings.most_db = 3.0;
+    it.set(&settings).unwrap();
+    is(after(&mut it, 60, None, -26.0), 6.0);
+    is(after(&mut it, 60, TALK, -26.0), 3.0);
+    let wrong: [fn(&mut RiderSettings); 6] = [
+        |s| s.speech.from_lufs = -41.0,
+        |s| s.speech.to_lufs = -20.1,
+        |s| s.music.from_lufs = f64::NAN,
+        |s| s.music.to_lufs = 0.1,
+        |s| s.most_db = -0.1,
+        |s| s.most_db = 20.1,
+    ];
+    for wrong in wrong {
+        let mut settings = SETTINGS;
+        wrong(&mut settings);
+        assert!(it.set(&settings).is_err());
+        assert!(Rider::new(&settings).is_err());
+    }
+    is(after(&mut it, 60, TALK, -26.0), 3.0);
+}
+
+#[test]
+fn broken_numbers_do_no_harm() {
+    let mut it = rider();
+    is(after(&mut it, 60, TALK, -26.0), 6.0);
+    is(after(&mut it, 60, TALK, f64::NAN), 6.0);
+    is(after(&mut it, 60, SONG, f64::NEG_INFINITY), 6.0);
+    is(after(&mut it, 60, TALK, f64::INFINITY), -12.0);
+    is(after(&mut it, 200, TALK, -26.0), 6.0);
+}
+
+#[test]
+fn nothing_is_allocated() {
+    assert_no_alloc(|| {
+        let mut it = rider();
+        for kind in [TALK, SONG, None, SONG] {
+            after(&mut it, 200, kind, -20.0);
+        }
+    });
+    assert_eq!(violation_count(), 0);
+}
+
+/// Sounds one after the other as an application hands them over: the loudness
+/// is that of the last three seconds, whatever sounded in them. The gain after
+/// each sound.
+fn one_after_the_other(sounds: &[(u32, Option<Kind>, f64)]) -> Vec<f64> {
+    let mut it = rider();
+    let mut last = [0.0; 3];
+    let mut sound = |&(seconds, kind, loudness): &(u32, Option<Kind>, f64)| {
+        for _ in 0..seconds {
+            last.rotate_left(1);
+            last[2] = 10_f64.powf(loudness / 10.0);
+            it.second(kind, 10.0 * (last.iter().sum::<f64>() / 3.0).log10());
+        }
+        it.gain_db()
+    };
+    sounds.iter().map(&mut sound).collect()
+}
+
+#[test]
+fn applause_or_a_song_before_the_words_does_not_count_as_words() {
+    for before in [(10, None, -8.0), (60, SONG, -12.5)] {
+        let gains = one_after_the_other(&[before, (15, TALK, -26.0)]);
+        is(gains[1], 6.0);
+    }
+    let gains = one_after_the_other(&[
+        (300, SONG, -18.0),
+        (60, TALK, -19.0),
+        (10, None, -8.0),
+        (30, SONG, -18.0),
+    ]);
+    is(gains[0], 3.0);
+    is(gains[3], 3.0);
+}
+
+#[test]
+fn a_loud_beginning_does_not_spoil_the_gain_of_music() {
+    let mut it = rider();
+    is(after(&mut it, 300, SONG, -18.0), 3.0);
+    after(&mut it, 60, TALK, -19.0);
+    after(&mut it, 5, SONG, -10.0);
+    is(after(&mut it, 20, SONG, -18.0), 3.0);
+}
+
+#[test]
+fn a_second_without_word_changes_nothing() {
+    // In a climax, and before a quiet phrase of the same speaker.
+    for (kind, loudness, then) in [(SONG, -14.0, -9.7), (TALK, -25.0, -35.0)] {
+        let gain = |gap: u32| {
+            let mut it = rider();
+            after(&mut it, 150, kind, loudness);
+            after(&mut it, 5, kind, then);
+            after(&mut it, gap, None, then);
+            after(&mut it, 12, kind, then)
+        };
+        for gap in [1, 4] {
+            assert!((gain(gap) - gain(0)).abs() < 0.5, "{}", gain(gap));
+        }
+    }
+}
+
+#[test]
+fn a_loud_song_after_a_lifted_speaker_goes_down_fast() {
+    let mut it = rider();
+    is(after(&mut it, 300, SONG, -13.0), 0.0);
+    is(after(&mut it, 100, TALK, -28.0), 8.0);
+    is(after(&mut it, 2 + 1, SONG, -13.0), 7.0);
+    is(after(&mut it, 7, SONG, -13.0), 0.0);
+}
+
+#[test]
+fn a_speaker_does_not_go_to_the_gain_of_music() {
+    let mut it = rider();
+    is(after(&mut it, 300, SONG, -18.0), 3.0);
+    is(after(&mut it, 100, TALK, -28.0), 8.0);
+    after(&mut it, 10, None, -60.0);
+    is(after(&mut it, 2, TALK, -28.0), 8.0);
+}
+
+#[test]
+fn back_at_its_gain_a_climax_is_a_climax() {
+    let mut it = rider();
+    is(after(&mut it, 100, SONG, -14.0), 0.0);
+    after(&mut it, 60, TALK, -19.0);
+    is(after(&mut it, 10, SONG, -14.0), 0.0);
+    is(after(&mut it, 10, SONG, -11.0), 0.0);
+}
+
+#[test]
+fn a_way_back_that_is_not_allowed_ends_after_thirty_seconds() {
+    let mut it = rider();
+    is(after(&mut it, 500, SONG, -26.0), 11.0);
+    after(&mut it, 60, TALK, -19.0);
+    after(&mut it, 2 + 29, SONG, -13.0);
+    is(it.music_had.unwrap(), 11.0);
+    after(&mut it, 1, SONG, -13.0);
+    is(it.music_had.unwrap(), 0.5);
+}
+
+#[test]
+fn on_the_way_back_a_quiet_verse_is_not_lifted() {
+    let mut it = rider();
+    is(after(&mut it, 500, SONG, -26.0), 11.0);
+    is(after(&mut it, 100, TALK, -19.0), 1.0);
+    let before = after(&mut it, 10, SONG, -13.0);
+    assert!(after(&mut it, 12, SONG, -22.0) < before + 0.6);
+}
+
+#[test]
+fn a_second_of_the_other_kind_changes_nothing() {
+    for (kind, other, loudness, then) in [(SONG, TALK, -14.0, -9.7), (TALK, SONG, -25.0, -35.0)] {
+        let gain = |gap: u32| {
+            let mut it = rider();
+            after(&mut it, 150, kind, loudness);
+            after(&mut it, 5, kind, then);
+            after(&mut it, gap, other, then);
+            after(&mut it, 12, kind, then)
+        };
+        for gap in [1, 2] {
+            assert!((gain(gap) - gain(0)).abs() < 0.5, "{}", gain(gap));
+        }
+    }
+}

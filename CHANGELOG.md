@@ -2,6 +2,16 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.12.0
+
+No sound changes. New is the first part that decides as an engineer at the fader does, by rules and without training (#23).
+
+- `astack-rider`: the application tells `Rider` each second what is happening, speech or music or neither, from what it knows (the scene, the player of the songs, the mutes), and how loud the sound was before the gain. `Rider` says which gain it would give. Speech and music have a range each. In speech it follows the speaker; in music the full passages count, so a quiet verse stays quiet and a climax loud, up to 3 LU over the range; else it stays.
+- Tried on loudness curves, not yet by ear: on two services with a speaker at -25 LUFS and a range around -19, speech was more than 3 dB off for 1.5 % of the time at most instead of 90 %, with 1.3 dB of movement a minute. In quiet passages of music, on four recordings, it added 0 to 1.1 dB a minute, an automatic with a fixed number 5 to 28. Where one speaker is 20 dB louder than the next it was still off for 14 to 40 % of the time.
+- Log its gain beside the engineer first.
+
+What to do: nothing.
+
 ## 0.11.0
 
 No sound changes. New is the first part that runs a trained network (#23).

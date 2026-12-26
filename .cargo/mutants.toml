@@ -19,4 +19,9 @@ exclude_re = [
   # A sound of exactly -70 dB, and one exactly as loud as before: the way to it
   # is 0, fast or slow.
   "replace (<|>) with (<=|>=) in Level::decide",
+  # A second of exactly a tenth of the mean, and music of exactly the start of
+  # its range or 4 LU under its full passages: rounding alone decides on which
+  # side these are.
+  "replace > with >= in Lasting<N>::without_gaps",
+  "replace (<|>) with (<=|>=) in Rider::music",
 ]
