@@ -2,6 +2,17 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.11.0
+
+No sound changes. New is the first part that runs a trained network (#23).
+
+- `astack-hearing`: `Listener` tells each second how much speech, singing and music there was, each from 0 to 1 as the mean of how sure it was; ask for five seconds rather than one. The input may be soft or hot. A prayer over soft keys is speech and music, a band alone only music, applause none of them. It speaks of the second that ended 1.6 seconds ago.
+- The network is FireRedVAD's model for audio events, written out in Rust without a library for networks, its numbers unchanged. It is under the Apache License 2.0 only: whoever takes this part ships `LICENSE` and `README.md` of `crates/astack-hearing/model` with the application. The other parts stay as they were.
+- It makes an application 2.4 MB bigger. It allocates nothing after it is made, but it belongs beside the sound thread.
+- The example `listen` runs it over a recorded file.
+
+What to do: nothing.
+
 ## 0.10.0
 
 No sound changes. New is the first part that takes routine work off the sound engineer (#20).

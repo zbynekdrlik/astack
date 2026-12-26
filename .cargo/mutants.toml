@@ -14,4 +14,9 @@ exclude_re = [
   "replace < with <= in Correlator::opinion",
   # One place more or less of 193 that belong to the peak.
   "replace > with >= in Correlator::opinion",
+  # A bin of weight 0 more adds nothing to its band.
+  "replace > with >= in bands",
+  # A sound of exactly -70 dB, and one exactly as loud as before: the way to it
+  # is 0, fast or slow.
+  "replace (<|>) with (<=|>=) in Level::decide",
 ]
