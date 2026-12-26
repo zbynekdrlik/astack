@@ -1,0 +1,20 @@
+[package]
+name = "astack-align"
+description = "How much later one input hears the same sound than another, found while they run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-core.workspace = true
+realfft = "3.5"
+
+[dev-dependencies]
+hound = "3.5"
