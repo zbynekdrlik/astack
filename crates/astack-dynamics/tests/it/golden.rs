@@ -1,4 +1,4 @@
-//! The sound of the devices as it was when they came here (`goldens/README.md`).
+//! The sound of the devices as released (`goldens/README.md`).
 
 use astack_core::Insert;
 use astack_dynamics::{Compressor, CompressorSettings, Gate, GateSettings, Limiter};
