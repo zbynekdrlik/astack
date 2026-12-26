@@ -312,7 +312,7 @@ fn a_change_is_seen_after_three_windows() {
         feed(&mut finder, &voice[from..to], &after[from..to]);
         told.push((finder.offset()).map(|offset| (offset.frames, offset.seconds_ago)));
     }
-    assert_eq!(told[..2], [Some((100, 0)), Some((100, 5))]);
+    assert_eq!(told[..2], [Some((100, 5)), Some((100, 10))]);
     assert_eq!(told.last(), Some(&Some((900, 0))));
 }
 

@@ -10,6 +10,20 @@ const PEAK: f64 = 0.002;
 /// The band by which the spectrum is flattened reaches so far to both sides,
 /// Hz, and a tenth of its middle more.
 const BAND: f64 = 20.0;
+/// Only this part of the spectrum is compared, Hz. Voices and instruments are
+/// here; above it there is often only what devices add, and that may be the
+/// same in both.
+const FROM: f64 = 80.0;
+const TO: f64 = 8_000.0;
+/// What is this much softer than the loudest band is not made as loud as the
+/// others (50 dB).
+const SOFT_BAND: f64 = 1e-5;
+/// The loudness over time is evened out by so much to both sides, seconds, and
+/// what is 20 dB under the mean is not made as loud as the rest.
+const MOMENT: f64 = 0.025;
+const SOFT_MOMENT: f64 = 0.01;
+/// No sample stays higher than so many times what is around it: a click would.
+const HIGHEST: f64 = 3.0;
 /// Below this level (-80 dB) a piece is silent.
 const SILENT: f64 = 1e-4;
 /// A best place counts when it is so many times as high as the next best, and
@@ -33,6 +47,10 @@ pub(crate) struct Correlator {
     peak: usize,
     /// Half the bins of the band by which the lowest frequencies are flattened.
     band: usize,
+    /// The bins that are compared: from the first to the one after the last.
+    compared: (usize, usize),
+    /// Frames over which the loudness is evened out to both sides.
+    moment: usize,
     forward: Arc<dyn RealToComplex<f64>>,
     back: Arc<dyn ComplexToReal<f64>>,
 }
@@ -43,11 +61,14 @@ impl Correlator {
         // Long enough that the ends do not meet at any place looked at.
         let size = (length + 2 * far).next_power_of_two();
         let rate = f64::from(rate);
+        let bin = |hz: f64| (hz * size as f64 / rate).ceil() as usize;
         let mut planner = RealFftPlanner::new();
         Self {
             far,
             peak: (PEAK * rate) as usize,
-            band: (BAND * size as f64 / rate).ceil() as usize,
+            band: bin(BAND),
+            compared: (bin(FROM), bin(TO) + 1),
+            moment: (MOMENT * rate) as usize,
             forward: planner.plan_fft_forward(size),
             back: planner.plan_fft_inverse(size),
         }
@@ -56,9 +77,12 @@ impl Correlator {
     /// The best place of `first` in `second`, which starts `far` frames earlier
     /// and ends `far` later. Nothing when one of them is silent or the best
     /// place may be an accident.
-    pub fn opinion(&self, first: Vec<f64>, second: Vec<f64>) -> Option<Opinion> {
-        if level(&first) < SILENT || level(&second) < SILENT {
-            return None;
+    pub fn opinion(&self, mut first: Vec<f64>, mut second: Vec<f64>) -> Option<Opinion> {
+        for samples in [&mut first, &mut second] {
+            without_mean(samples);
+            if level(samples) < SILENT {
+                return None;
+            }
         }
         let (first, second) = (self.flat(first)?, self.flat(second)?);
         let mut product: Vec<Complex<f64>> = (first.iter())
@@ -83,34 +107,52 @@ impl Correlator {
         })
     }
 
-    /// The spectrum of `samples`, every part of it equally loud on average.
+    /// The spectrum of `samples`, equally loud at every moment and in every
+    /// band. So neither a click nor a tone speaks for the whole window.
     fn flat(&self, mut samples: Vec<f64>) -> Option<Vec<Complex<f64>>> {
+        let powers: Vec<f64> = samples.iter().map(|x| x * x).collect();
+        let around = means(&powers, |_| self.moment);
+        let soft = SOFT_MOMENT * powers.iter().sum::<f64>() / powers.len() as f64;
+        for (x, power) in samples.iter_mut().zip(around) {
+            *x = (*x / (power + soft).sqrt()).clamp(-HIGHEST, HIGHEST);
+        }
         fade(&mut samples);
         samples.resize(self.forward.len(), 0.0);
         let mut spectrum = self.forward.make_output_vec();
         self.forward.process(&mut samples, &mut spectrum).ok()?;
-        // Sums of the powers up to each bin: a band's mean is a difference.
-        let mut sums = Vec::with_capacity(spectrum.len() + 1);
-        let mut sum = 0.0;
-        sums.push(0.0);
-        for x in &spectrum {
-            sum += x.norm_sqr();
-            sums.push(sum);
-        }
-        let bins = spectrum.len();
-        let mean = |bin: usize| {
-            let half = bin / 10 + self.band;
-            let (from, to) = (bin.saturating_sub(half), (bin + half + 1).min(bins));
-            ((sums[to] - sums[from]) / (to - from) as f64).max(0.0)
-        };
-        let loudest = (0..bins).map(mean).fold(0.0, f64::max);
-        for (bin, x) in spectrum.iter_mut().enumerate() {
-            // Where a sound has nothing (80 dB below its loudest), it is not
-            // made of noise.
-            *x /= (mean(bin) + loudest * 1e-8).sqrt().max(f64::MIN_POSITIVE);
+        let powers: Vec<f64> = spectrum.iter().map(Complex::norm_sqr).collect();
+        let around = means(&powers, |bin| bin / 10 + self.band);
+        let soft = SOFT_BAND * around.iter().copied().fold(0.0, f64::max);
+        let (from, to) = self.compared;
+        for (bin, (x, power)) in spectrum.iter_mut().zip(around).enumerate() {
+            if (from..to).contains(&bin) {
+                *x /= (power + soft).sqrt();
+            } else {
+                *x = Complex::ZERO;
+            }
         }
         Some(spectrum)
     }
+}
+
+/// The mean of `powers` around every place, `half` of the place to both sides,
+/// as far as there are any.
+fn means(powers: &[f64], half: impl Fn(usize) -> usize) -> Vec<f64> {
+    // Sums up to each place: the sum of a part is a difference.
+    let mut sums = Vec::with_capacity(powers.len() + 1);
+    let mut sum = 0.0;
+    sums.push(0.0);
+    for power in powers {
+        sum += power;
+        sums.push(sum);
+    }
+    (0..powers.len())
+        .map(|place| {
+            let from = place.saturating_sub(half(place));
+            let to = (place + half(place) + 1).min(powers.len());
+            ((sums[to] - sums[from]) / (to - from) as f64).max(0.0)
+        })
+        .collect()
 }
 
 /// The level (RMS) of `samples`, 1 at full scale.
@@ -119,13 +161,17 @@ fn level(samples: &[f64]) -> f64 {
     (sum / samples.len().max(1) as f64).sqrt()
 }
 
-/// Takes the mean off and fades `samples` in and out over a fiftieth of their
-/// length each: a hard edge is a click, and clicks are alike.
-fn fade(samples: &mut [f64]) {
+/// Takes the mean off: a constant is no sound.
+fn without_mean(samples: &mut [f64]) {
     let mean = samples.iter().sum::<f64>() / samples.len().max(1) as f64;
-    for x in samples.iter_mut() {
+    for x in samples {
         *x -= mean;
     }
+}
+
+/// Fades `samples` in and out over a fiftieth of their length each: a hard edge
+/// is a click, and clicks are alike.
+fn fade(samples: &mut [f64]) {
     let fade = samples.len() / 50;
     let gain = |n: usize| 0.5 - 0.5 * (std::f64::consts::PI * n as f64 / fade as f64).cos();
     for (n, x) in samples.iter_mut().take(fade).enumerate() {
