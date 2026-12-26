@@ -265,28 +265,35 @@ mod tests {
     }
 
     #[test]
-    fn nothing_gets_over_a_wall() {
+    fn it_lets_go_at_once_not_when_the_peak_is_heard() {
         let mut compressor = Compressor::new(&wall(), RATE).unwrap();
         assert_eq!(compressor.latency(), 960);
-        let mut left: Vec<f64> = (0..100_000_u32)
-            .map(|k| (k, f64::from(k * 7_919 % 2_003) / 1_001.0 - 1.0))
-            .map(|(k, x)| {
-                x * if k >= 5_000 && x.abs() > 0.99 {
-                    3.0
-                } else {
-                    0.25
-                }
-            })
-            .collect();
-        let sound = left.clone();
+        // A peak of 1 ms, 10 dB over the wall.
+        let (start, end) = (5_000, 5_000 + MS);
+        let mut left = vec![0.1; 20_000];
+        left[start..end].fill(1.0);
         let mut right = vec![0.0; left.len()];
         compressor.process([&mut left, &mut right], [&[], &[]]);
-        let peak = left.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-        assert!((db(peak) + 10.5).abs() < 0.01, "{}", db(peak));
         // Nothing is lowered before a peak is as near as the look-ahead.
-        for (out, x) in left[960..].iter().zip(&sound[..5_000 - 960]) {
-            assert!((out - x * gain(-0.5)).abs() < 1e-12);
+        assert!((db(left[start - 1]) + 20.5).abs() < 1e-9);
+        assert!(db(left[start]) < -21.0);
+        // From the last frame of the peak on it goes back in its release, and
+        // the peak is heard as far over the wall as that has come.
+        for k in [start + 960, end + 959] {
+            let part = (-((k + 1 - end) as f64) / (100 * MS) as f64).exp();
+            let wanted = -10.0 * part - 0.5;
+            assert!((db(left[k]) - wanted).abs() < 1e-3, "{}", db(left[k]));
         }
+        assert!(db(left[end + 959]) > -10.5 + 0.9);
+    }
+
+    #[test]
+    fn a_level_that_lasts_does_not_get_over_a_wall() {
+        let mut compressor = Compressor::new(&wall(), RATE).unwrap();
+        run(&mut compressor, 0.1, 5_000);
+        let out = run(&mut compressor, 1.0, 20_000);
+        // Of the level that rises, not even its first frame.
+        assert!(out[960..].iter().all(|x| (x + 10.5).abs() < 0.01));
     }
 
     #[test]
@@ -329,17 +336,22 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_sample_lets_no_peak_through_the_wall() {
-        for broken in [f64::INFINITY, f64::NAN] {
-            for at in [499, 501] {
-                let mut compressor = Compressor::new(&wall(), RATE).unwrap();
-                let mut left = vec![0.1; 2_000];
-                left[500] = 1.0;
-                left[at] = broken;
-                let mut right = left.clone();
-                compressor.process([&mut left, &mut right], [&[], &[]]);
-                let peak = left[500 + 960];
-                assert!((db(peak) + 10.5).abs() < 0.01, "{broken} at {at}: {peak}");
+    fn a_broken_sample_next_to_a_peak_changes_nothing() {
+        // What is heard of a peak at 500, with `beside` at `at`.
+        let peak = |at: usize, beside: f64| {
+            let mut compressor = Compressor::new(&wall(), RATE).unwrap();
+            let mut left = vec![0.1; 2_000];
+            left[500] = 1.0;
+            left[at] = beside;
+            let mut right = left.clone();
+            compressor.process([&mut left, &mut right], [&[], &[]]);
+            left[500 + 960]
+        };
+        for at in [499, 501] {
+            let whole = peak(at, 0.1);
+            assert!(whole < 0.9, "the peak is lowered");
+            for broken in [f64::INFINITY, f64::NAN] {
+                assert_eq!(peak(at, broken), whole, "{broken} at {at}");
             }
         }
     }
