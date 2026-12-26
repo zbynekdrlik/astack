@@ -2,6 +2,16 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.8.0
+
+No sound changes. New is the first of our own parts for mastering (#8).
+
+- `astack-dynamics`: `TruePeakLimiter`, for the end of a programme. It may work all the time, keeps the sound under its ceiling between the samples too (to 0.2 dB for sound up to 20 kHz), and adds 10.5 ms of delay at 48 kHz and 10.25 ms at 96 kHz. How much it limits is set by the level in front of it.
+- `astack-core`: `TruePeak`, the detector behind it, also for a meter.
+- `Limiter` stays as it is: it is the safety net that does nothing in normal use.
+
+What to do: nothing. Before it takes the place of another limiter, compare the two blind and at equal loudness.
+
 ## 0.7.0
 
 No sound changes. In `astack-pan` nothing plays on REAPER's pan law any more (#1), since iemmixer 3.4.0 plays on constant power.

@@ -4,7 +4,9 @@
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, reset_violation_count, violation_count};
 use astack_core::Insert;
-use astack_dynamics::{Compressor, CompressorSettings, Gate, GateSettings, Limiter};
+use astack_dynamics::{
+    Compressor, CompressorSettings, Gate, GateSettings, Limiter, TruePeakLimiter,
+};
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -52,19 +54,23 @@ fn the_devices_do_not_allocate() {
     let mut a = Compressor::new(&compressor, 48_000).unwrap();
     let mut b = Gate::new(&gate, 48_000).unwrap();
     let mut c = Limiter::new(48_000, 0.5, 72);
+    let mut d = TruePeakLimiter::new(48_000, 0.5);
     let (mut l, mut r) = (vec![0.9; 4096], vec![-0.2; 4096]);
     let key = vec![0.4; 4096];
+    let (mut loud_l, mut loud_r) = (vec![9.0; 16_384], vec![-9.0; 16_384]);
     allocation_free(|| {
         for on in [true, false, true] {
             assert!(a.set(&compressor, on).is_ok() && a.set(&wrong, on).is_err());
             assert!(b.set(&gate, on).is_ok());
             a.process([&mut l, &mut r], [&[], &[]]);
             b.process([&mut l, &mut r], [&key, &key]);
+            assert!(d.process([&mut loud_l, &mut loud_r]) < 1.0);
             assert!(c.process([&mut l, &mut r]) <= 1.0);
             assert!(a.take_lowest() <= 1.0 && b.take_lowest() <= 1.0);
             a.restart();
             b.restart();
             c.restart();
+            d.restart();
         }
     });
 }
