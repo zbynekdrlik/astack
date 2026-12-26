@@ -45,9 +45,11 @@ fn slope(ratio: f64) -> f64 {
 /// How many dB the level `level_db` is lowered by.
 fn curve(level_db: f64, threshold_db: f64, slope: f64, knee_db: f64) -> f64 {
     let over = level_db - threshold_db;
+    // On its way to another width it may get a hair under none.
+    let knee_db = knee_db.max(0.0);
     let half = knee_db / 2.0;
     // The part in the knee bends, the part over it is straight.
-    let within = (over + half).clamp(0.0, knee_db);
+    let within = (over + half).max(0.0).min(knee_db);
     let bend = within * within / (2.0 * knee_db).max(f64::MIN_POSITIVE);
     slope * (bend + (over - half).max(0.0))
 }
@@ -150,7 +152,13 @@ impl Insert for Compressor {
             let level_db = 20.0 * l.abs().max(r.abs()).log10();
             let (threshold, slope) = (self.threshold.tick(), self.slope.tick());
             let reduction = curve(level_db, threshold, slope, self.knee.tick());
-            let lowers = self.level.towards(self.lowest.next(-reduction));
+            // A broken sample asks for nothing: it would hide what others do.
+            let asks = if reduction.is_finite() {
+                -reduction
+            } else {
+                0.0
+            };
+            let lowers = self.level.towards(self.lowest.next(asks));
             let gain = self.share.of(lowers, self.after.tick());
             let (out_l, out_r) = self.ahead.next((*l, *r));
             *l = out_l * gain;

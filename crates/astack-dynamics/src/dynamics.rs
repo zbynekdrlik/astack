@@ -90,12 +90,8 @@ impl Level {
     }
 
     /// Moves for one frame towards `to` dB; gives the gain of this frame. At
-    /// rest at 0 dB that is exactly one. What a broken sample asks for, no
-    /// number or an infinite one, leaves it where it is.
+    /// rest at 0 dB that is exactly one.
     pub fn towards(&mut self, to: f64) -> f64 {
-        if to.is_infinite() {
-            return self.gain;
-        }
         let left = match to.partial_cmp(&self.db) {
             Some(Ordering::Greater) => self.up,
             Some(Ordering::Less) => self.down,

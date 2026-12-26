@@ -21,6 +21,8 @@
 
 use core::f64::consts::PI;
 
+use astack_core::sanitize::LIMIT;
+
 /// Tenths of a second would be enough for the standard; this moves smoothly.
 const PARTS_A_SECOND: usize = 100;
 /// Parts in the last 400 ms and in the last three seconds.
@@ -93,9 +95,9 @@ fn flush(x: f64) -> f64 {
     if x.abs() < NOTHING { 0.0 } else { x }
 }
 
-/// A sample that is no number, or an infinite one, would stay in the filters.
+/// A broken sample, which would stay in the filters, is none.
 fn whole(x: f64) -> f64 {
-    if x.is_finite() { x } else { 0.0 }
+    if x.abs() <= LIMIT { x } else { 0.0 }
 }
 
 /// Measures the loudness of one stereo sound over the last 400 ms and over the
@@ -116,7 +118,8 @@ pub struct LoudnessWindow {
 }
 
 impl LoudnessWindow {
-    /// For sound at `rate`.
+    /// For sound at `rate`, which the filters of the standard need to be over
+    /// 3,364; under that there never is a loudness.
     #[must_use]
     pub fn new(rate: u32) -> Self {
         Self {
@@ -132,7 +135,8 @@ impl LoudnessWindow {
         }
     }
 
-    /// Takes more of the sound; a broken sample counts as silence.
+    /// Takes more of the sound. A broken sample (no number, or over
+    /// [`LIMIT`]) counts as silence.
     pub fn feed<S: Copy + Into<f64>>(&mut self, left: &[S], right: &[S]) {
         for (l, r) in left.iter().zip(right) {
             let weighted = self.head.next([whole((*l).into()), whole((*r).into())]);

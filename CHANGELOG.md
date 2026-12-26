@@ -30,9 +30,12 @@ Coming from `sx-dsp` of smixer v0.11.0, the sound is bit for bit the same, but f
 
 What `sx-dsp` did wrong and is mended here:
 
-- One infinite sample silenced a compressor for good.
+- One infinite sample silenced a compressor for good, and any broken one let peaks next to it through a wall.
 - One broken sample left a `LoudnessWindow` without a loudness for good.
+- `CompressorSettings::reduction_db` panicked at a knee under 0.
 - A `Delay` at a rate under 1000 gave no numbers, and a `Limiter` with a negative ceiling could panic.
+
+An equaliser still keeps a broken sample until `restart`: send the sound through `astack_core::sanitize` first.
 
 ## 0.3.0
 

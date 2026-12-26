@@ -12,6 +12,9 @@ publish = false
 [lints]
 workspace = true
 
+[dependencies]
+astack-core.workspace = true
+
 [dev-dependencies]
 assert_no_alloc.workspace = true
 ebur128 = "0.1.11"

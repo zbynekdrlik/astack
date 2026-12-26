@@ -3,6 +3,8 @@
 //! the allocator.
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, reset_violation_count, violation_count};
+use astack_core::Insert;
+use astack_eq::settings::{BandSettings, Equaliser, EqualiserSettings, Shape};
 use astack_eq::{Band, BandKind, EqParams, Equalizer, response_db};
 
 #[global_allocator]
@@ -50,5 +52,28 @@ fn eq_process_set_reset_and_response_do_not_allocate() {
         eq.process([l.as_mut_slice(), r.as_mut_slice()]);
         assert!(response_db(&q, 96_000.0, 1000.0).is_finite());
         assert_eq!(eq.params(), q);
+    });
+}
+
+#[test]
+fn an_equaliser_by_its_settings_does_not_allocate() {
+    let of = |shape, hz| EqualiserSettings {
+        bands: vec![BandSettings {
+            shape,
+            hz,
+            gain_db: 6.0,
+            q: 0.7,
+        }],
+    };
+    let (bell, shelf) = (of(Shape::Bell, 1_000.0), of(Shape::LowShelf, 300.0));
+    let wrong = of(Shape::Bell, 1.0);
+    let mut equaliser = Equaliser::new(&bell, 96_000).unwrap();
+    let (mut l, mut r) = (vec![0.1; 4096], vec![-0.2; 4096]);
+    allocation_free(|| {
+        for on in [true, false] {
+            assert!(equaliser.set(&shelf, on).is_ok() && equaliser.set(&wrong, on).is_err());
+            equaliser.process([&mut l, &mut r], [&[], &[]]);
+            equaliser.restart();
+        }
     });
 }

@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 const LONGEST: u64 = 2_000_000;
 
 /// Whether the moment `at` has come for sound that is in the stream at the media
-/// time `heard`. The moment 0 always has.
+/// time `heard`. The moment 0 always has, and so has one more than 2,000,000
+/// frames ahead (20 s at 96 kHz): it is of before the media time was set back.
 #[must_use]
 pub const fn is_due(at: u64, heard: u64) -> bool {
     match at.checked_sub(heard) {
@@ -24,7 +25,8 @@ pub const fn is_due(at: u64, heard: u64) -> bool {
 pub struct Choice(AtomicU64);
 
 impl Choice {
-    /// Has the second one chosen, or the first one, from the moment `at` on.
+    /// Has the second one chosen, or the first one, from the moment `at` on,
+    /// which has to be under 2^63.
     pub fn set(&self, second: bool, at: u64) {
         self.0.store((at << 1) + u64::from(second), Relaxed);
     }
@@ -36,7 +38,7 @@ impl Choice {
     }
 
     /// The same for sound that is in the stream at `heard`: nothing before its
-    /// moment.
+    /// moment, as [`is_due`] tells it.
     #[must_use]
     pub fn due(&self, heard: u64) -> Option<bool> {
         let chosen = self.0.load(Relaxed);

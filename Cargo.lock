@@ -47,6 +47,7 @@ name = "astack-loudness"
 version = "0.4.0"
 dependencies = [
  "assert_no_alloc",
+ "astack-core",
  "ebur128",
  "serde_json",
 ]

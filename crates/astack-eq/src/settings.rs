@@ -1,6 +1,9 @@
 //! The equaliser of this crate as a part of a chain ([`Insert`]), set by
 //! frequency, gain in dB and Q, and checked. [`Equalizer`] itself takes its
 //! bands as ReaEQ does, by width in octaves.
+//!
+//! Broken samples belong into [`astack_core::sanitize`] before they come here:
+//! one stays in the filters until [`Insert::restart`].
 
 use core::f64::consts::LN_2;
 

@@ -123,8 +123,8 @@ impl Gate {
         Ok(())
     }
 
-    /// The lowest gain it gave to the sound since the last call, without what it
-    /// changes the level by behind that; one when it lowered nothing.
+    /// The lowest gain it gave to the sound since the last call; one when it
+    /// lowered nothing.
     pub fn take_lowest(&mut self) -> f64 {
         self.share.take_lowest()
     }

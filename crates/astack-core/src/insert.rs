@@ -23,6 +23,7 @@ pub trait Insert: Send {
 
     /// Forgets all sound it holds: what comes next does not follow on what
     /// came before (a long hole, a clock that was set). Afterwards it gives
-    /// silence for as long as [`Insert::latency`] says, as at the start.
+    /// silence for as long as [`Insert::latency`] says, as at the start. The
+    /// level it has come to may stay.
     fn restart(&mut self);
 }
