@@ -39,12 +39,12 @@ impl<const N: usize> Lasting<N> {
         level(mean(self.seconds().map(energy).filter(|e| *e > gap)))
     }
 
-    /// The loudness that a fifth of the seconds reaches.
-    pub fn full(&self) -> f64 {
+    /// The loudness that a fifth of the newest seconds reaches, of so many.
+    pub fn full(&self, seconds: u32) -> f64 {
         let mut row = self.row;
-        let (heard, _) = row.split_at_mut(self.count);
+        let (heard, _) = row.split_at_mut(self.count.min(seconds as usize));
         heard.sort_unstable_by(f64::total_cmp);
-        let at = self.count * 4 / 5;
+        let at = heard.len() * 4 / 5;
         heard.get(at).copied().unwrap_or(f64::NEG_INFINITY)
     }
 
@@ -94,18 +94,20 @@ mod tests {
 
     #[test]
     fn a_fifth_is_as_loud_as_the_full_passages() {
-        is(with::<10>(&[-9.0]).full(), -9.0);
-        is(with::<10>(&[-9.0, -30.0]).full(), -9.0);
+        is(with::<10>(&[-9.0]).full(99), -9.0);
+        is(with::<10>(&[-9.0, -30.0]).full(99), -9.0);
         let ten: Vec<f64> = (1..=10).map(|n| -f64::from(n)).collect();
-        is(with::<10>(&ten).full(), -2.0);
-        is(with::<20>(&ten).full(), -2.0);
-        assert_eq!(with::<10>(&[]).full(), f64::NEG_INFINITY);
+        is(with::<10>(&ten).full(99), -2.0);
+        is(with::<20>(&ten).full(99), -2.0);
+        // The newest five are -6 to -10.
+        is(with::<20>(&ten).full(5), -6.0);
+        assert_eq!(with::<10>(&[]).full(99), f64::NEG_INFINITY);
     }
 
     #[test]
     fn only_the_last_seconds_count() {
         is(with::<2>(&[-1.0, -20.0, -20.0]).without_gaps(), -20.0);
-        is(with::<2>(&[-1.0, -20.0, -20.0]).full(), -20.0);
+        is(with::<2>(&[-1.0, -20.0, -20.0]).full(99), -20.0);
         is(with::<9>(&[-1.0, -20.0, -20.0]).newest(2), -20.0);
         is(with::<9>(&[-20.0]).newest(2), -20.0);
         let mut it = with::<9>(&[-1.0]);

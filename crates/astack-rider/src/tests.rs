@@ -194,7 +194,7 @@ fn music_comes_back_to_its_gain() {
     is(after(&mut it, 300, SONG, -18.0), 3.0);
     is(after(&mut it, 100, TALK, -28.0), 8.0);
     // It begins softly: 1 dB a second to 3 dB, and nothing is added.
-    is(after(&mut it, 1, SONG, -26.0), 7.0);
+    is(after(&mut it, 2 + 1, SONG, -26.0), 7.0);
     is(after(&mut it, 4, SONG, -26.0), 3.0);
     is(after(&mut it, 60, SONG, -26.0), 3.0);
 }
@@ -227,9 +227,9 @@ fn a_long_way_back_and_a_short_song_do_not_spoil_the_gain_of_music() {
     is(after(&mut it, 500, SONG, -2.0), -10.5);
     is(after(&mut it, 100, TALK, -32.0), 12.0);
     // Ten seconds of music on the way, then speech again.
-    is(after(&mut it, 10, SONG, -2.0), 2.0);
+    is(after(&mut it, 2 + 10, SONG, -2.0), 2.0);
     is(after(&mut it, 100, TALK, -32.0), 12.0);
-    is(after(&mut it, 23, SONG, -2.0), -10.5);
+    is(after(&mut it, 2 + 23, SONG, -2.0), -10.5);
 }
 
 #[test]
@@ -339,11 +339,11 @@ fn a_second_without_word_changes_nothing() {
 }
 
 #[test]
-fn a_loud_song_after_a_loud_lift_goes_down_at_once() {
+fn a_loud_song_after_a_lifted_speaker_goes_down_fast() {
     let mut it = rider();
     is(after(&mut it, 300, SONG, -13.0), 0.0);
     is(after(&mut it, 100, TALK, -28.0), 8.0);
-    is(after(&mut it, 1, SONG, -13.0), 7.0);
+    is(after(&mut it, 2 + 1, SONG, -13.0), 7.0);
     is(after(&mut it, 7, SONG, -13.0), 0.0);
 }
 

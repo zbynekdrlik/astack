@@ -187,31 +187,35 @@ impl Rider {
     /// LUFS. Gives the gain in dB.
     ///
     /// After a change the first two seconds are left out, as that loudness still
-    /// holds the sound before it. Two speakers in a row are told apart only by
+    /// holds the sound before it; a flicker as short as that changes nothing. Two speakers in a row are told apart only by
     /// what is between them, so a silence should be told as nothing.
     pub fn second(&mut self, kind: Option<Kind>, loudness: f64) -> f64 {
         if self.told != kind {
             self.told = kind;
             self.settles = SETTLES;
         }
-        let Some(kind) = kind else {
+        let settled = self.settles == 0;
+        self.settles = self.settles.saturating_sub(1);
+        if kind.is_none() {
             self.away = self.away.saturating_add(1);
-            return self.gain;
-        };
+        }
+        if let Some(kind) = kind
+            && settled
+        {
+            self.follow(kind, loudness);
+        }
+        self.gain
+    }
+
+    fn follow(&mut self, kind: Kind, loudness: f64) {
         if self.last != Some(kind) || self.away >= AWAY {
             self.last = Some(kind);
             self.lasts = 0;
             self.speech.clear();
-            self.returns = kind == Kind::Music && self.music_had.is_some();
+            self.returns = self.music_had.is_some();
         }
         self.away = 0;
-        if self.settles > 0 {
-            self.settles -= 1;
-            // Down it goes at once, that needs no loudness.
-            if let Some(had) = self.music_had.filter(|_| self.returns) {
-                self.gain = had.clamp(self.gain - FAST, self.gain);
-            }
-        } else if loudness > PAUSE {
+        if loudness > PAUSE {
             let now = loudness.min(LOUDEST);
             self.lasts = self.lasts.saturating_add(1);
             let (to, up, down) = match kind {
@@ -227,7 +231,6 @@ impl Rider {
                 }
             }
         }
-        self.gain
     }
 
     /// Where the gain goes in speech, and how fast up and down.
@@ -251,13 +254,15 @@ impl Rider {
         let range = self.settings.music;
         let now = self.music.newest(self.lasts.min(NOW));
         if let Some(had) = self.music_had.filter(|_| self.returns) {
-            return (had.min(range.to_lufs - now), FAST, FAST);
+            // As loud as it was since it began, so that a verse is not lifted.
+            let loudest = self.music.full(self.lasts).max(now);
+            return (had.min(range.to_lufs - loudest), FAST, FAST);
         }
         let most = range.to_lufs + CLIMAX - now;
         if self.gain > most {
             return (most, FAST, FAST);
         }
-        let full = self.music.full();
+        let full = self.music.full(u32::MAX);
         let to = self.towards(range, full);
         let enough = now + self.gain > range.from_lufs;
         let to = if enough || now < full - QUIET {
