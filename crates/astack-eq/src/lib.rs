@@ -20,6 +20,8 @@
     )
 )]
 
+pub mod settings;
+
 use core::f64::consts::{FRAC_PI_2, LN_2, PI, TAU};
 
 use astack_core::ramp::{EQ_MS, Ramp, samples};

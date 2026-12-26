@@ -2,6 +2,38 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.4.0
+
+The processing of smixer's `sx-dsp` comes here (#2). No part that was here sounds different.
+
+- `astack-dynamics`: compressor, gate and safety limiter
+- `astack-loudness`: momentary and short-term loudness (BS.1770), and that of the voice alone
+- `astack-delay`: the delay line that goes by media time
+- `astack-eq`: `settings`, bands set by Hz, dB and Q, and `Equaliser`, which takes them and is an `Insert`
+- `astack-core`: the trait `Insert`, `Choice` and `is_due` for what changes at one moment of the stream, `SettingError`
+
+Nothing to do for who takes the parts of 0.3.0 already.
+
+Coming from `sx-dsp` of smixer v0.11.0, the sound is bit for bit the same, but for an equaliser while it changes: `sx-dsp` has the filter of `iem-dsp` v3.3.12. A band that moves no longer clicks (0.3.0), and one may take another shape while it plays; after the change both are the same again.
+
+| `sx_dsp::` | now |
+|---|---|
+| `Insert`, `Choice`, `is_due`, `SettingError`, `ramp`, `meter`, `sanitize` | `astack_core::` the same |
+| `Compressor`, `Gate`, `Limiter` and their settings | `astack_dynamics::` the same |
+| `Equaliser`, `EqualiserSettings`, `BandSettings`, `Shape` | `astack_eq::settings::` the same |
+| `LoudnessWindow` | `astack_loudness::` the same |
+| `Delay` | `astack_delay::` the same |
+| `pan` | `astack_pan::constant_power::gains` |
+| `Device`, `DeviceSettings` | stays with the application |
+
+`set` of a device gives a `Result` now: settings out of range change nothing.
+
+What `sx-dsp` did wrong and is mended here:
+
+- One infinite sample silenced a compressor for good.
+- One broken sample left a `LoudnessWindow` without a loudness for good.
+- A `Delay` at a rate under 1000 gave no numbers, and a `Limiter` with a negative ceiling could panic.
+
 ## 0.3.0
 
 The sound of `astack-eq` changes while a band moves; at rest it is bit for bit the same.

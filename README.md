@@ -4,14 +4,17 @@ Shared Rust parts for sound: processing, plug-in hosting, running trained networ
 
 | Part | What it does |
 |---|---|
-| `astack-core` | Ramps, peak meters, the guard against broken samples |
+| `astack-core` | The trait of what sound runs through (`Insert`), ramps, peak meters, the guard against broken samples |
 | `astack-eq` | An equaliser that sounds as REAPER's ReaEQ, and its response curve |
+| `astack-dynamics` | A compressor, a gate and a safety limiter, with look-ahead |
+| `astack-loudness` | How loud a sound is right now (BS.1770), and the voice in it |
+| `astack-delay` | A delay line that goes by media time |
 | `astack-pan` | Pan: constant power, and REAPER's law for mixes made on it |
 
 Take a part by the tag of a release; the others do not come with it:
 
 ```toml
-astack-eq = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.3.0" }
+astack-eq = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.4.0" }
 ```
 
 Sound is `f64`. What runs in the sound thread allocates nothing, locks nothing, waits for nothing and cannot panic. The sound of a released part does not change without [CHANGELOG.md](CHANGELOG.md) saying so.

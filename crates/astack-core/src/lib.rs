@@ -1,5 +1,5 @@
-//! What every part of astack needs: linear ramps, peak meters and the guard
-//! against broken samples.
+//! What every part of astack needs: the trait of whatever sound runs through,
+//! linear ramps, peak meters and the guard against broken samples.
 //!
 //! Numbers are `f64`. What runs in the sound thread allocates nothing, locks
 //! nothing, waits for nothing and cannot panic.
@@ -15,6 +15,13 @@
     )
 )]
 
+mod insert;
 pub mod meter;
+mod moment;
 pub mod ramp;
 pub mod sanitize;
+pub mod setting;
+
+pub use insert::Insert;
+pub use moment::{Choice, is_due};
+pub use setting::SettingError;
