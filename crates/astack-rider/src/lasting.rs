@@ -48,9 +48,9 @@ impl<const N: usize> Lasting<N> {
         heard.get(at).copied().unwrap_or(f64::NEG_INFINITY)
     }
 
-    /// The mean of the newest `M` seconds.
-    pub fn newest<const M: usize>(&self) -> f64 {
-        level(mean(self.seconds().take(M).map(energy)))
+    /// The mean of the newest seconds, so many.
+    pub fn newest(&self, seconds: u32) -> f64 {
+        level(mean(self.seconds().take(seconds as usize).map(energy)))
     }
 }
 
@@ -106,8 +106,8 @@ mod tests {
     fn only_the_last_seconds_count() {
         is(with::<2>(&[-1.0, -20.0, -20.0]).without_gaps(), -20.0);
         is(with::<2>(&[-1.0, -20.0, -20.0]).full(), -20.0);
-        is(with::<9>(&[-1.0, -20.0, -20.0]).newest::<2>(), -20.0);
-        is(with::<9>(&[-20.0]).newest::<2>(), -20.0);
+        is(with::<9>(&[-1.0, -20.0, -20.0]).newest(2), -20.0);
+        is(with::<9>(&[-20.0]).newest(2), -20.0);
         let mut it = with::<9>(&[-1.0]);
         it.clear();
         it.push(-20.0);

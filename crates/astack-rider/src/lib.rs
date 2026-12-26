@@ -1,32 +1,31 @@
-//! Holds the loudness of a programme as an engineer at the fader does, by what
-//! is heard: a preacher, a song, silence.
+//! Holds the loudness of a programme as an engineer at the fader does, who
+//! knows what is happening: a sermon, a song, a pause.
 //!
-//! Once a second it takes what [`astack_hearing`] heard and how loud the sound
-//! was *before* the gain, and says which gain it would give. It touches no
-//! sound; the application logs the gain beside what the engineer does, shows
-//! it, or uses it. The engineer's hand and a mute are the application's matter
-//! too.
+//! It does not guess. The application knows from the scene of the event, from
+//! the player of the songs and from the mutes whether somebody speaks or the
+//! band plays, and tells it each second, with the loudness *before* the gain.
+//! It says which gain it would give, and touches no sound; the application logs
+//! that beside what the engineer does, shows it, or uses it. The engineer's
+//! hand is the application's matter too.
 //!
 //! Speech and music have a range each, not a number. Within it nothing moves.
 //!
 //! - **Speech** is judged by its last 30 seconds, gaps between the words left
-//!   out, and led back at 0.2 dB a second up and 0.3 down.
+//!   out, and led back at 0.2 dB a second up and 0.3 down. When it begins, also
+//!   after something else or nothing, it may be another speaker: for 15 seconds
+//!   it goes at 1 dB a second to where this one belongs.
 //! - **Music** is judged by the full passages of its last two and a half
 //!   minutes, so a quiet verse or a climax does not count as the loudness of the
-//!   song. It is led at 0.05 dB a second, and nothing is added while it is quiet.
-//!   What is far too loud is therefore still too loud a minute later; a limiter
-//!   belongs behind it.
-//! - **When the kind changes** it goes at 1 dB a second for 15 seconds: in music
-//!   back to the gain the last music had, in speech to where this speaker
-//!   belongs. The very first music is led slowly up, as a song may begin softly.
-//! - **In silence, applause and what is neither** the gain stays, and also
-//!   while it is not sure whether the kind changes.
-//!
-//! It is late, and is meant to be: a kind is believed when it has lasted 8
-//! seconds, after silence 3, and the network behind it needs some 4 more. An
-//! application that knows what comes, by a scene, does better at that moment.
-//! Somebody who speaks into a song longer than that is speech. A prayer over
-//! soft keys is speech as well.
+//!   song. It is led at 0.05 dB a second, and nothing is added while it is quiet
+//!   or loud enough. Quiet is what is softer than those full passages: music
+//!   that goes on softly for more than two minutes is taken for soft music and
+//!   led up. What comes out more than 3 LU over the range for some seconds is no
+//!   climax and goes down at 1 dB a second. A limiter belongs behind it.
+//! - **When music begins** after something else it goes at 1 dB a second back to
+//!   the gain the last music had, as far as what plays now allows. The very
+//!   first music is led slowly up, as a song may begin softly.
+//! - **In a pause** and while nothing is told the gain stays, even when the
+//!   settings change.
 //!
 //! It allocates nothing and cannot panic, but it sorts some hundred numbers a
 //! second and belongs beside the sound thread.
@@ -42,34 +41,42 @@
     )
 )]
 
-mod kind;
 mod lasting;
 
 use astack_core::SettingError;
 use astack_core::setting::check;
-use astack_hearing::Heard;
 use serde::{Deserialize, Serialize};
 
-use crate::kind::Judge;
-pub use crate::kind::Kind;
 use crate::lasting::Lasting;
 
-/// What was heard is told so many seconds late, so the loudness waits for it.
-const LATE: usize = 2;
 /// Up to this loudness there is a pause, in LUFS.
 const PAUSE: f64 = -50.0;
 /// Nothing is louder than this, in LUFS, but a broken sample.
 const LOUDEST: f64 = 0.0;
-/// For so many seconds after a change of the kind it goes fast, in dB a second.
-const FRESH: u32 = 15;
+/// The pace towards a new sound, in dB a second.
 const FAST: f64 = 1.0;
-/// A speaker is judged after so many seconds.
+/// So many seconds a speaker is new, and judged from this one on.
+const FRESH: u32 = 15;
 const FIRST_WORDS: u32 = 4;
-/// Up and down after that, in dB a second.
+/// Up and down else, in dB a second.
 const SPEECH: (f64, f64) = (0.2, 0.3);
 const MUSIC: (f64, f64) = (0.05, 0.05);
 /// Music so many LU under its full passages is meant to be quiet.
 const QUIET: f64 = 4.0;
+/// How loud music is now is that of so many seconds.
+const NOW: u32 = 8;
+/// Music so many LU over its range is no climax.
+const CLIMAX: f64 = 3.0;
+
+/// What is happening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Somebody speaks, also over soft keys.
+    Speech,
+    /// The band plays, singers or not.
+    Music,
+}
 
 /// Where a loudness may be, in LUFS, ends included.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,18 +118,16 @@ impl RiderSettings {
 /// Follows one programme.
 pub struct Rider {
     settings: RiderSettings,
-    judge: Judge,
-    /// The loudnesses that wait for what was heard, the oldest first.
-    waiting: [f64; LATE],
     speech: Lasting<30>,
     music: Lasting<150>,
-    /// The kind of the last sound that counted, and how many seconds it lasts.
+    /// The kind of the last second, and how many of it counted.
     last: Option<Kind>,
-    since: u32,
-    /// The gain now, and the one each kind had last, in dB.
+    lasts: u32,
+    /// The gain now, in dB.
     gain: f64,
-    speech_had: Option<f64>,
+    /// The gain music had last, and whether it is still on the way back to it.
     music_had: Option<f64>,
+    returns: bool,
 }
 
 impl Rider {
@@ -133,15 +138,13 @@ impl Rider {
         settings.check()?;
         Ok(Self {
             settings: *settings,
-            judge: Judge::new(),
-            waiting: [f64::NEG_INFINITY; LATE],
             speech: Lasting::new(),
             music: Lasting::new(),
             last: None,
-            since: 0,
+            lasts: 0,
             gain: 0.0,
-            speech_had: None,
             music_had: None,
+            returns: false,
         })
     }
 
@@ -156,76 +159,80 @@ impl Rider {
         Ok(())
     }
 
-    /// What it takes the sound for; nothing in silence, applause and before the
-    /// first sound.
-    #[must_use]
-    pub fn kind(&self) -> Option<Kind> {
-        self.judge.kind()
-    }
-
     /// The gain, in dB.
     #[must_use]
     pub fn gain_db(&self) -> f64 {
         self.gain
     }
 
-    /// Takes a second: what the listener says now, and the loudness of the last
-    /// three seconds (short-term) before the gain, in LUFS. Gives the gain in dB.
-    /// To be called each time [`astack_hearing::Listener::feed`] is true.
-    pub fn second(&mut self, heard: Heard, loudness: f64) -> f64 {
-        self.judge.second(heard);
-        let [now, next] = self.waiting;
-        self.waiting = [next, loudness];
-        if let Some(kind) = self.judge.sure()
-            && now > PAUSE
+    /// To be called once a second. Takes what is happening, nothing for what
+    /// should not move the gain (applause, a video, all muted), and the
+    /// loudness of the last three seconds (short-term) before the gain, in
+    /// LUFS. Gives the gain in dB.
+    pub fn second(&mut self, kind: Option<Kind>, loudness: f64) -> f64 {
+        if self.last != kind {
+            self.last = kind;
+            self.lasts = 0;
+            self.speech.clear();
+            self.returns = self.music_had.is_some();
+        }
+        if let Some(kind) = kind
+            && loudness > PAUSE
         {
-            self.follow(kind, now.min(LOUDEST));
+            let now = loudness.min(LOUDEST);
+            self.lasts = self.lasts.saturating_add(1);
+            let (to, up, down) = match kind {
+                Kind::Speech => self.speech(now),
+                Kind::Music => self.music(now),
+            };
+            let to = to.clamp(-self.settings.most_db, self.settings.most_db);
+            self.gain = to.clamp(self.gain - down, self.gain + up);
+            if kind == Kind::Music {
+                self.returns &= self.gain != to;
+                if !self.returns {
+                    self.music_had = Some(self.gain);
+                }
+            }
         }
         self.gain
     }
 
-    fn follow(&mut self, kind: Kind, loudness: f64) {
-        if self.last != Some(kind) {
-            self.last = Some(kind);
-            self.since = 0;
-            // It may be another speaker.
-            self.speech.clear();
+    /// Where the gain goes in speech, and how fast up and down.
+    fn speech(&mut self, loudness: f64) -> (f64, f64, f64) {
+        self.speech.push(loudness);
+        if self.lasts < FIRST_WORDS {
+            return (self.gain, FAST, FAST);
         }
-        self.since = self.since.saturating_add(1);
-        let fresh = self.since <= FRESH;
-        let (to, (up, down)) = match kind {
-            Kind::Speech => {
-                self.speech.push(loudness);
-                let to = if self.since < FIRST_WORDS {
-                    self.speech_had.unwrap_or(self.gain)
-                } else {
-                    self.towards(self.settings.speech, self.speech.without_gaps())
-                };
-                (to, if fresh { (FAST, FAST) } else { SPEECH })
-            }
-            Kind::Music => {
-                self.music.push(loudness);
-                match self.music_had {
-                    Some(had) if fresh => (had, (FAST, FAST)),
-                    _ => {
-                        let full = self.music.full();
-                        let to = self.towards(self.settings.music, full);
-                        let quiet = self.music.newest::<8>() < full - QUIET;
-                        let to = if quiet { to.min(self.gain) } else { to };
-                        (to, (MUSIC.0, if fresh { FAST } else { MUSIC.1 }))
-                    }
-                }
-            }
+        let to = self.towards(self.settings.speech, self.speech.without_gaps());
+        let (up, down) = if self.lasts <= FRESH {
+            (FAST, FAST)
+        } else {
+            SPEECH
         };
-        let most = self.settings.most_db;
-        self.gain += (to.clamp(-most, most) - self.gain).clamp(-down, up);
-        match kind {
-            // On the way back to the last gain it is not yet that of this sound.
-            Kind::Speech if self.since < FIRST_WORDS => {}
-            Kind::Speech => self.speech_had = Some(self.gain),
-            Kind::Music if fresh => {}
-            Kind::Music => self.music_had = Some(self.gain),
+        (to, up, down)
+    }
+
+    /// Where the gain goes in music, and how fast up and down.
+    fn music(&mut self, loudness: f64) -> (f64, f64, f64) {
+        self.music.push(loudness);
+        let range = self.settings.music;
+        let now = self.music.newest(self.lasts.min(NOW));
+        if let Some(had) = self.music_had.filter(|_| self.returns) {
+            return (had.min(range.to_lufs - now), FAST, FAST);
         }
+        let most = range.to_lufs + CLIMAX - now;
+        if self.gain > most {
+            return (most, FAST, FAST);
+        }
+        let full = self.music.full();
+        let to = self.towards(range, full);
+        let enough = now + self.gain > range.from_lufs;
+        let to = if enough || now < full - QUIET {
+            to.min(self.gain)
+        } else {
+            to
+        };
+        (to, MUSIC.0, MUSIC.1)
     }
 
     /// The gain nearest to the one now that brings `loudness` into `range`.
