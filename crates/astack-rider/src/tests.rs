@@ -375,3 +375,28 @@ fn a_way_back_that_is_not_allowed_ends_after_thirty_seconds() {
     after(&mut it, 1, SONG, -13.0);
     is(it.music_had.unwrap(), 0.5);
 }
+
+#[test]
+fn on_the_way_back_a_quiet_verse_is_not_lifted() {
+    let mut it = rider();
+    is(after(&mut it, 500, SONG, -26.0), 11.0);
+    is(after(&mut it, 100, TALK, -19.0), 1.0);
+    let before = after(&mut it, 10, SONG, -13.0);
+    assert!(after(&mut it, 12, SONG, -22.0) < before + 0.6);
+}
+
+#[test]
+fn a_second_of_the_other_kind_changes_nothing() {
+    for (kind, other, loudness, then) in [(SONG, TALK, -14.0, -9.7), (TALK, SONG, -25.0, -35.0)] {
+        let gain = |gap: u32| {
+            let mut it = rider();
+            after(&mut it, 150, kind, loudness);
+            after(&mut it, 5, kind, then);
+            after(&mut it, gap, other, then);
+            after(&mut it, 12, kind, then)
+        };
+        for gap in [1, 2] {
+            assert!((gain(gap) - gain(0)).abs() < 0.5, "{}", gain(gap));
+        }
+    }
+}
