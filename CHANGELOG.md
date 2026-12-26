@@ -2,6 +2,16 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.10.0
+
+No sound changes. New is the first part that takes routine work off the sound engineer (#20).
+
+- `astack-align`: `Finder` hears two inputs while they run and tells how much later the second one hears the same sound. It answers after 15 seconds of common sound and twice the largest offset looked for, sees a change after three windows of 5 seconds that say something, and tells nothing where the two have nothing in common. It says how many windows agree, whether the sound is upside down, and how long no window agreed on it. Its documentation names what it cannot know: sound that comes by two ways, exact loops, two talkers in turn.
+- It computes beside the sound thread, not in it, and changes no sound. What is done with the offset is the application's matter: it is the time at which the sound arrives, the way through the air included.
+- The example `offsets` runs it over recorded files, one channel each.
+
+What to do: nothing.
+
 ## 0.9.0
 
 No sound changes. New is the second of our own parts for mastering (#8).

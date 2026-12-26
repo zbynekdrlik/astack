@@ -9,4 +9,9 @@ exclude_re = [
   "replace > with >= in (to_db|gain_key)",
   # At exactly 1e-15 both sides of the floor are -300 dB.
   "replace > with >= in response_db",
+  # A level of exactly -80 dB, and a best place of exactly 0, which stands out
+  # from nothing.
+  "replace < with <= in Correlator::opinion",
+  # One place more or less of 193 that belong to the peak.
+  "replace > with >= in Correlator::opinion",
 ]
