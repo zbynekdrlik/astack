@@ -21,7 +21,9 @@ mod moment;
 pub mod ramp;
 pub mod sanitize;
 pub mod setting;
+mod true_peak;
 
 pub use insert::Insert;
 pub use moment::{Choice, is_due};
 pub use setting::SettingError;
+pub use true_peak::TruePeak;

@@ -1,6 +1,6 @@
 [package]
 name = "astack-dynamics"
-description = "A compressor, a gate and a safety limiter"
+description = "A compressor, a gate and two limiters"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
