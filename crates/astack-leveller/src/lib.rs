@@ -77,14 +77,13 @@ pub struct Leveller {
     /// Frames in a step, and how many of them are left.
     step: usize,
     left: usize,
-    /// The last loudnesses of 400 ms, in LUFS; `at` is the oldest.
-    louds: [f64; AHEAD],
-    at: usize,
+    /// The last loudnesses of 400 ms, in LUFS, from the one around what is
+    /// heard now to the newest.
+    louds: [f64; AROUND + 1],
     /// The loudness of the programme, in LUFS. At first it is taken to be right.
     programme: f64,
-    /// The last decisions, in dB, a ring as well.
+    /// The last decisions, in dB.
     decided: [f64; SPREAD],
-    decided_at: usize,
     gain: Ramp,
 }
 
@@ -105,11 +104,9 @@ impl Leveller {
             window: LoudnessWindow::new(rate),
             step: step as usize,
             left: step as usize,
-            louds: [f64::NEG_INFINITY; AHEAD],
-            at: 0,
+            louds: [f64::NEG_INFINITY; AROUND + 1],
             programme: settings.target_lufs,
             decided: [0.0; SPREAD],
-            decided_at: 0,
             gain: Ramp::new(1.0, samples(1.0, f64::from(step) * 1_000.0)),
         })
     }
@@ -135,28 +132,17 @@ impl Leveller {
 
     /// Decides from what was heard up to now and what comes.
     fn decide(&mut self) {
-        let newest = self.window.momentary().unwrap_or(f64::NEG_INFINITY);
-        if let Some(slot) = self.louds.get_mut(self.at) {
-            *slot = newest;
-        }
-        self.at = (self.at + 1) % AHEAD;
-        let back = |steps: usize| (self.at + 2 * AHEAD - 1 - steps) % AHEAD;
-        let now = self.louds.get(back(AROUND)).copied();
-        let now = now.unwrap_or(f64::NEG_INFINITY);
-        let coming = (0..=AROUND)
-            .filter_map(|steps| self.louds.get(back(steps)))
-            .fold(f64::NEG_INFINITY, |most, loud| most.max(*loud));
+        push(
+            &mut self.louds,
+            self.window.momentary().unwrap_or(f64::NEG_INFINITY),
+        );
+        let [now, ..] = self.louds;
+        let coming = self.louds.into_iter().fold(f64::NEG_INFINITY, f64::max);
 
-        if let (true, Some(loud)) = (now > PAUSE, self.window.short_term()) {
-            let programme = &mut self.programme;
-            let seconds = if loud > *programme {
-                LOUDER
-            } else if loud > *programme - SOFT {
-                SOFTER
-            } else {
-                MUCH_SOFTER
-            };
-            *programme += (loud - *programme) * (1.0 - (-1.0 / (seconds * f64::from(STEPS))).exp());
+        if let (false, Some(loud)) = (is_pause(now), self.window.short_term()) {
+            let louder = loud - self.programme;
+            let steps = learns_in(louder) * f64::from(STEPS);
+            self.programme += louder * (1.0 - (-1.0 / steps).exp());
         }
         let LevellerSettings {
             target_lufs,
@@ -165,12 +151,33 @@ impl Leveller {
         let slow = (target_lufs - self.programme).clamp(-most_db, most_db);
         let quick = (coming + slow - target_lufs - LIVELY).max(0.0);
         let decided = if self.on { slow - quick } else { 0.0 };
-        if let Some(slot) = self.decided.get_mut(self.decided_at) {
-            *slot = decided;
-        }
-        self.decided_at = (self.decided_at + 1) % SPREAD;
+        push(&mut self.decided, decided);
         self.gain
             .set(gain(self.decided.iter().sum::<f64>() / SPREAD as f64));
+    }
+}
+
+/// Takes the newest value and lets the oldest, the first, go.
+fn push<const N: usize>(row: &mut [f64; N], value: f64) {
+    row.rotate_left(1);
+    if let Some(last) = row.last_mut() {
+        *last = value;
+    }
+}
+
+fn is_pause(loud: f64) -> bool {
+    loud <= PAUSE
+}
+
+/// In how many seconds the programme goes two thirds of the way to a loudness
+/// that is `louder` LU over it.
+fn learns_in(louder: f64) -> f64 {
+    if louder > 0.0 {
+        LOUDER
+    } else if louder > -SOFT {
+        SOFTER
+    } else {
+        MUCH_SOFTER
     }
 }
 
@@ -199,7 +206,7 @@ impl Insert for Leveller {
     fn restart(&mut self) {
         self.ahead.clear();
         self.window = LoudnessWindow::new(self.rate);
-        self.louds = [f64::NEG_INFINITY; AHEAD];
+        self.louds = [f64::NEG_INFINITY; AROUND + 1];
     }
 }
 
@@ -293,6 +300,14 @@ mod tests {
         let share = left(start) / 1.0_f64.exp();
         let end = (start..12_000).find(|at| left(*at).abs() < share.abs());
         (end.unwrap() - start) as f64 / 100.0
+    }
+
+    #[test]
+    fn its_bounds_are_where_it_says() {
+        assert!(is_pause(-50.0) && !is_pause(-49.99) && is_pause(f64::NEG_INFINITY));
+        for (louder, seconds) in [(0.1, 2.0), (0.0, 4.0), (-9.9, 4.0), (-10.0, 12.0)] {
+            assert_eq!(learns_in(louder), seconds, "{louder}");
+        }
     }
 
     #[test]

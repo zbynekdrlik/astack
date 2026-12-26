@@ -58,4 +58,15 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn it_forgets_the_sound_that_waits() {
+        let mut ahead = Ahead::new(2);
+        ahead.next((1.0, 2.0));
+        ahead.next((3.0, 4.0));
+        ahead.clear();
+        assert_eq!(ahead.next((5.0, 6.0)), (0.0, 0.0));
+        assert_eq!(ahead.next((0.0, 0.0)), (0.0, 0.0));
+        assert_eq!(ahead.next((0.0, 0.0)), (5.0, 6.0));
+    }
 }
