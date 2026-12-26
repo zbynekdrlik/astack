@@ -172,6 +172,23 @@ mod tests {
     }
 
     #[test]
+    fn the_window_is_the_one_it_says() {
+        // Values of I0 from the tables.
+        for (x, is) in [
+            (0.0, 1.0),
+            (1.0, 1.266_065_877_752_008_4),
+            (10.0, 2_815.716_628_466_254),
+        ] {
+            assert!((bessel(x) / is - 1.0).abs() < 1e-12, "{x}: {}", bessel(x));
+        }
+        let half = point(0.5);
+        for (a, b) in half.iter().zip(half.iter().rev()) {
+            assert!((a - b).abs() < 1e-12);
+        }
+        assert!((half.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
     fn it_looks_often_enough_at_every_rate() {
         for (rate, points) in [
             (44_100, 7),

@@ -91,11 +91,7 @@ impl TruePeakLimiter {
 
     /// Takes the newest level; gives the gain of the frame that is heard.
     fn gain(&mut self, level: f64) -> f64 {
-        let over = if level > self.ceiling {
-            (level / self.ceiling).ln()
-        } else {
-            0.0
-        };
+        let over = (level / self.ceiling).ln().max(0.0);
         let steady = self.steady.towards(self.down.at() * STEADY);
         let down = self.down.towards(over.max(steady));
         let asked = if down == 0.0 { 1.0 } else { (-down).exp() };
