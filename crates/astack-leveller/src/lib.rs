@@ -8,10 +8,12 @@
 //!
 //! In a pause, up to -50 LUFS, it stays where it is. What is louder than that
 //! and 10 LU softer than the programme is believed after about 7 seconds, and
-//! 20 LU softer after about 18, at the beginning of a programme after about 11:
-//! so long the room does not come up, and so long a soft voice after a loud
-//! band waits. A slow fade-out is partly undone. Broken samples belong into
-//! [`astack_core::sanitize`] before they come here.
+//! 20 LU softer after about 18. So long the room does not come up, and so long
+//! a soft voice after a loud band waits. The target is taken for the programme
+//! before the first sound: what begins less than 20 LU under it is believed at
+//! once, and what begins softer after about 11 seconds. A slow fade-out is
+//! partly undone. Broken samples belong into [`astack_core::sanitize`] before
+//! they come here.
 //!
 //! Processing allocates nothing, locks nothing, waits for nothing and cannot
 //! panic.
