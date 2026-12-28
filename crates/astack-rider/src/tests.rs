@@ -167,7 +167,7 @@ fn the_edges_of_who_is_back() {
     for (lasts, now, two, is_back) in [
         (12, -30.0, -30.0, true),
         (299, -32.9, -32.9, true),
-        (12, -27.1, -25.1, true),
+        (12, -27.6, -25.2, true),
         (11, -30.0, -30.0, false),
         (300, -30.0, -30.0, false),
         (12, -33.0, -33.0, false),
@@ -219,6 +219,53 @@ fn a_slow_prayer_is_judged_by_its_words() {
 }
 
 #[test]
+fn a_word_and_a_long_pause_do_not_lift_the_room() {
+    for (words, gaps) in [(1, 5), (1, 8), (3, 20)] {
+        for mood in [0.0, 1.0] {
+            let mut it = with_mood(mood);
+            after(&mut it, 2, TALK, -25.0);
+            for _ in 0..12 {
+                after(&mut it, words, TALK, -25.0);
+                let gain = after(&mut it, gaps, TALK, -45.0);
+                assert!(gain < 5.001, "{words} {gaps} {mood}: {gain}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slow_prayer_goes_on_after_an_interruption() {
+    let mut it = with_mood(0.5);
+    let pray = |it: &mut Rider, times: u32| {
+        for _ in 0..times {
+            after(it, 2, TALK, -29.0);
+            after(it, 4, TALK, -45.0);
+        }
+        it.gain_db()
+    };
+    after(&mut it, 6, TALK, -29.0);
+    let before = pray(&mut it, 50);
+    assert!((8.9..9.1).contains(&before), "{before}");
+    assert!(after(&mut it, 40, TALK, -19.0) < 1.5);
+    let gain = pray(&mut it, 5);
+    assert!(gain > 8.5, "{gain}");
+}
+
+#[test]
+fn a_smaller_most_is_gone_to_at_the_usual_pace() {
+    let mut it = rider();
+    is(after(&mut it, 60, TALK, -26.0), 6.0);
+    let most_db = 3.0;
+    it.set(&RiderSettings {
+        most_db,
+        ..SETTINGS
+    })
+    .unwrap();
+    is(after(&mut it, 5, TALK, -26.0), 4.5);
+    is(after(&mut it, 20, TALK, -26.0), 3.0);
+}
+
+#[test]
 fn who_gets_louder_and_louder_is_not_led_slower() {
     let mut it = Rider::at(&SETTINGS, 4.0).unwrap();
     after(&mut it, 60, TALK, -22.0);
@@ -244,6 +291,17 @@ fn a_shout_or_a_cough_is_nobody_else() {
             assert!(gain > 3.0, "{mood}: {gain}");
         }
         assert_eq!(it.lasts, 363);
+    }
+}
+
+#[test]
+fn who_is_new_may_begin_softly() {
+    // Within fifteen seconds a loud one is believed, later it is a shout, and
+    // only what is too loud at once is taken away.
+    for (seconds, wanted) in [(14, 9.0), (15, 10.0 - 2.0 / 3.0)] {
+        let mut it = rider();
+        is(after(&mut it, 2 + seconds, TALK, -30.0), 10.0);
+        is(after(&mut it, 1, TALK, -10.0), wanted);
     }
 }
 
