@@ -2,6 +2,19 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.15.0
+
+No sound changes, but the gains of `astack-rider` do where somebody becomes much louder without a pause (#23).
+
+- What comes out more than 4 LU over the range for speech goes down at 1 dB a second. Before, it took the usual 0.3 dB.
+- Who is more than 6 LU louder than the last five minutes, in six of 8 seconds and over the range, is another speaker and is brought in like one. A shout or a cough is not. When the softer one before is back within five minutes, that one is known and is led back at the usual 0.2 dB a second, without the louder one counting. Somebody 10 dB louder is in the range after some 10 seconds instead of 20 or, with `mood`, minutes. What `mood` leaves in the two services is the same.
+- `Rider::at(settings, gain_db)` goes on from a gain that is given already, as after a restart.
+- A thump or a shout does not count for how loud somebody speaks. Before, three seconds 20 LU too loud took 9 dB from the speaker within half a minute, now 4.
+- In 400 made-up programmes of 15 minutes with two speakers, gaps and thumps the words were more than 5 dB too soft for 5 % of the time instead of 9, and too loud for 0.6 % instead of 1.0 (`mood` 0).
+- Not known without a pause: a softer speaker who has not spoken before the louder one, as it may as well be the same one in a prayer, one less than 6 LU louder, and a loud one who is back after a softer one of less than some minutes. They are led as before.
+
+What to do: nothing. An application that began a new rider for a louder speaker can leave that to this one; doing it for each loud second costs what `mood` keeps.
+
 ## 0.14.0
 
 No sound changes, and the gains of `astack-rider` stay the same as long as `mood` is 0. New is how much of the mood it leaves in speech (#23).

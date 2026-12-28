@@ -73,14 +73,298 @@ fn within_the_range_nothing_moves() {
 
 #[test]
 fn a_speaker_who_changes_is_followed_slowly() {
-    for (loudness, wait, way) in [(-30.0, 25, 0.2), (-10.0, 12, -0.3)] {
-        let mut it = rider();
-        after(&mut it, 60, TALK, -19.0);
-        // Until the mean of 30 seconds is far off.
-        after(&mut it, wait, TALK, loudness);
-        let before = it.gain_db();
-        is(after(&mut it, 5, TALK, loudness), before + 5.0 * way);
+    let mut it = rider();
+    after(&mut it, 60, TALK, -19.0);
+    // Until the mean of 30 seconds is far off.
+    after(&mut it, 25, TALK, -30.0);
+    let before = it.gain_db();
+    is(after(&mut it, 5, TALK, -30.0), before + 1.0);
+    // Down as well, where it is not too loud at once.
+    let mut it = rider();
+    after(&mut it, 60, TALK, -19.0);
+    let speech = Range {
+        from_lufs: -23.0,
+        to_lufs: -21.0,
+    };
+    it.set(&RiderSettings { speech, ..SETTINGS }).unwrap();
+    is(after(&mut it, 5, TALK, -19.0), -1.5);
+}
+
+#[test]
+fn a_louder_speaker_does_not_wait_for_a_pause() {
+    for mood in [0.0, 0.5, 1.0] {
+        let mut it = with_mood(mood);
+        is(after(&mut it, 302, TALK, -29.0), 9.0);
+        // At once down to 4 LU over the range, then known as another one.
+        let gain = after(&mut it, 4, TALK, -19.0);
+        assert!((5.0..6.4).contains(&gain), "{gain}");
+        after(&mut it, 18, TALK, -19.0);
+        is(after(&mut it, 1, TALK, -19.0), 1.0);
+        is(after(&mut it, 60, TALK, -19.0), 1.0);
     }
+}
+
+#[test]
+fn too_loud_at_once_goes_fast_to_four_over_the_range() {
+    let mut it = with_mood(1.0);
+    is(after(&mut it, 302, TALK, -25.0), 5.0);
+    is(after(&mut it, 1, TALK, -19.0), 5.0);
+    // The mean of three seconds is 4.3 LU over the range with these 5 dB.
+    is(after(&mut it, 1, TALK, -18.0), 5.0);
+    let three = [-19.0, -18.0, -17.0].map(|loud: f64| 10_f64.powf(loud / 10.0));
+    let mean = 10.0 * (three.iter().sum::<f64>() / 3.0).log10();
+    is(
+        after(&mut it, 1, TALK, -17.0),
+        5.0_f64.min(-14.0 - mean).max(4.0),
+    );
+}
+
+#[test]
+fn who_is_another_speaker() {
+    // How loud before, for how many seconds, and how loud then, for how many.
+    for (before, long, loud, seconds, is_another) in [
+        (-25.0, 300, -18.0, 60, true),
+        // Not loud enough for it, or not for long enough, or not too loud.
+        (-25.0, 300, -19.1, 60, false),
+        (-25.0, 300, -18.0, 5, false),
+        (-39.0, 300, -31.0, 60, false),
+        // Who has only begun is brought in fast anyway.
+        (-25.0, 6, -18.0, 9, false),
+    ] {
+        let mut it = with_mood(1.0);
+        after(&mut it, 2 + long, TALK, before);
+        after(&mut it, seconds, TALK, loud);
+        assert_eq!(it.lasts < long + seconds, is_another, "{before} {loud}");
+    }
+}
+
+#[test]
+fn the_edges_of_who_is_louder() {
+    // For how long, how loud the last minutes were, and the gain. It is 0 LUFS
+    // now, and the range ends at -18.
+    for (lasts, minutes, gain, is_louder) in [
+        (16, -6.1, -17.9, true),
+        (15, -6.1, -17.9, false),
+        (16, -6.0, -17.9, false),
+        (16, -6.1, -18.0, false),
+    ] {
+        let mut it = Rider::at(&SETTINGS, gain).unwrap();
+        it.lasts = lasts;
+        it.minutes.push(minutes);
+        (0..NOW).for_each(|_| it.speech.push(0.0));
+        assert_eq!(
+            it.louder(),
+            is_louder.then_some(0.0),
+            "{lasts} {minutes} {gain}"
+        );
+    }
+}
+
+#[test]
+fn the_edges_of_who_is_back() {
+    // For how long, how loud it is now, and in two seconds of the twelve; the
+    // one before was at -30, the louder one at -20.
+    for (lasts, now, two, is_back) in [
+        (12, -30.0, -30.0, true),
+        (299, -32.9, -32.9, true),
+        (12, -27.6, -25.2, true),
+        (11, -30.0, -30.0, false),
+        (300, -30.0, -30.0, false),
+        (12, -33.0, -33.0, false),
+        (12, -27.0, -27.0, false),
+        (12, -30.0, -25.0, false),
+    ] {
+        let mut it = rider();
+        it.lasts = lasts;
+        let mut minutes = Lasting::new();
+        minutes.push(-30.0);
+        let louder = -20.0;
+        it.before = Some(Before { minutes, louder });
+        (0..10).for_each(|_| it.speech.push(now));
+        (0..2).for_each(|_| it.speech.push(two));
+        assert_eq!(it.back().is_some(), is_back, "{lasts} {now} {two}");
+    }
+}
+
+#[test]
+fn who_was_interrupted_is_brought_back() {
+    for (loudness, seconds) in [(-19.0, 7), (-22.0, 10), (-19.0, 200)] {
+        let mut it = with_mood(0.5);
+        is(after(&mut it, 302, TALK, -29.0), 9.0);
+        after(&mut it, seconds, TALK, loudness);
+        let gain = after(&mut it, 55, TALK, -29.0);
+        assert!(gain > 8.5, "{loudness} {seconds}: {gain}");
+    }
+}
+
+#[test]
+fn a_quiet_aside_of_the_louder_one_is_not_the_other_one() {
+    let mut it = with_mood(0.5);
+    after(&mut it, 302, TALK, -29.0);
+    is(after(&mut it, 60, TALK, -19.0), 1.0);
+    let gain = after(&mut it, 10, TALK, -28.0);
+    assert!(gain < 2.0, "{gain}");
+    assert!(after(&mut it, 30, TALK, -19.0) < 2.0);
+}
+
+#[test]
+fn a_slow_prayer_is_judged_by_its_words() {
+    let mut it = rider();
+    for _ in 0..60 {
+        after(&mut it, 2, TALK, -25.0);
+        let gain = after(&mut it, 3, TALK, -45.0);
+        assert!(gain < 5.001, "{gain}");
+    }
+    is(it.gain_db(), 5.0);
+}
+
+#[test]
+fn a_word_and_a_long_pause_do_not_lift_the_room() {
+    for (words, gaps) in [(1, 5), (1, 8), (3, 20)] {
+        for mood in [0.0, 1.0] {
+            let mut it = with_mood(mood);
+            after(&mut it, 2, TALK, -25.0);
+            for _ in 0..12 {
+                after(&mut it, words, TALK, -25.0);
+                let gain = after(&mut it, gaps, TALK, -45.0);
+                assert!(gain < 5.001, "{words} {gaps} {mood}: {gain}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slow_prayer_goes_on_after_an_interruption() {
+    let mut it = with_mood(0.5);
+    let pray = |it: &mut Rider, times: u32| {
+        for _ in 0..times {
+            after(it, 2, TALK, -29.0);
+            after(it, 4, TALK, -45.0);
+        }
+        it.gain_db()
+    };
+    after(&mut it, 6, TALK, -29.0);
+    let before = pray(&mut it, 50);
+    assert!((8.9..9.1).contains(&before), "{before}");
+    assert!(after(&mut it, 40, TALK, -19.0) < 1.5);
+    let gain = pray(&mut it, 10);
+    assert!(gain > 8.5, "{gain}");
+}
+
+#[test]
+fn a_smaller_most_is_gone_to_at_the_usual_pace() {
+    let mut it = rider();
+    is(after(&mut it, 60, TALK, -26.0), 6.0);
+    let most_db = 3.0;
+    it.set(&RiderSettings {
+        most_db,
+        ..SETTINGS
+    })
+    .unwrap();
+    is(after(&mut it, 5, TALK, -26.0), 4.5);
+    is(after(&mut it, 20, TALK, -26.0), 3.0);
+}
+
+#[test]
+fn who_gets_louder_and_louder_is_not_led_slower() {
+    let mut it = Rider::at(&SETTINGS, 4.0).unwrap();
+    after(&mut it, 60, TALK, -22.0);
+    let mut loudness = -18.0;
+    let before = it.gain_db();
+    for _ in 0..20 {
+        loudness += 0.1;
+        it.second(TALK, loudness);
+    }
+    let gain = it.gain_db();
+    assert!(gain < before - 3.0, "{before} {gain}");
+}
+
+#[test]
+fn a_shout_or_a_cough_is_nobody_else() {
+    for mood in [0.0, 1.0] {
+        let mut it = with_mood(mood);
+        is(after(&mut it, 302, TALK, -30.0), 10.0);
+        // The loudness of three seconds holds it for three.
+        after(&mut it, 3, TALK, -10.0);
+        for _ in 0..60 {
+            let gain = after(&mut it, 1, TALK, -30.0);
+            assert!(gain > 3.0, "{mood}: {gain}");
+        }
+        assert_eq!(it.lasts, 363);
+    }
+}
+
+#[test]
+fn who_is_new_may_begin_softly() {
+    // Within fifteen seconds a loud one is believed, later it is a shout, and
+    // only what is too loud at once is taken away.
+    for (seconds, wanted) in [(14, 9.0), (15, 10.0 - 2.0 / 3.0)] {
+        let mut it = rider();
+        is(after(&mut it, 2 + seconds, TALK, -30.0), 10.0);
+        is(after(&mut it, 1, TALK, -10.0), wanted);
+    }
+}
+
+#[test]
+fn a_louder_one_with_few_words_is_led_down_too() {
+    for mood in [0.0, 0.5] {
+        let mut it = with_mood(mood);
+        is(after(&mut it, 302, TALK, -29.0), 9.0);
+        for _ in 0..8 {
+            after(&mut it, 3, TALK, -14.0);
+            after(&mut it, 5, TALK, -45.0);
+        }
+        let gain = it.gain_db();
+        // At most 3 LU over the range, and the last steps of the way.
+        assert!(gain < 0.0, "{mood}: {gain}");
+    }
+}
+
+#[test]
+fn soft_keys_in_a_pause_of_the_louder_one_are_not_lifted_fast() {
+    let mut it = with_mood(0.5);
+    after(&mut it, 302, TALK, -29.0);
+    is(after(&mut it, 60, TALK, -19.0), 1.0);
+    let gain = after(&mut it, 20, TALK, -30.0);
+    assert!(gain < 3.1, "{gain}");
+    // One loud second is not the louder one again.
+    after(&mut it, 1, TALK, -19.0);
+    assert!(it.lasts > FRESH);
+    assert!(after(&mut it, 20, TALK, -19.0) < 1.1);
+}
+
+#[test]
+fn two_in_a_conversation_are_known_again() {
+    for mood in [0.0, 0.5, 1.0] {
+        let mut it = with_mood(mood);
+        after(&mut it, 302, TALK, -29.0);
+        for _ in 0..3 {
+            for (loudness, wanted) in [(-19.0, 1.0), (-29.0, 9.0)] {
+                let gain = after(&mut it, 60, TALK, loudness);
+                assert!((gain - wanted).abs() < 0.2, "{gain}, not {wanted}");
+            }
+        }
+    }
+}
+
+#[test]
+fn it_goes_on_from_a_gain() {
+    for gain in [-20.0, -7.3, 0.0, 9.7, 20.0] {
+        let mut settings = SETTINGS;
+        settings.most_db = 20.0;
+        let mut it = Rider::at(&settings, gain).unwrap();
+        is(it.gain_db(), gain);
+        is(after(&mut it, 10, None, -70.0), gain);
+        is(after(&mut it, 60, TALK, -19.0 - gain), gain);
+    }
+    // Beyond the most it is led back.
+    let mut it = Rider::at(&SETTINGS, 15.0).unwrap();
+    is(after(&mut it, 2 + 30, TALK, -40.0), 12.0);
+    assert!(Rider::at(&SETTINGS, 20.1).is_err());
+    assert!(Rider::at(&SETTINGS, f64::NAN).is_err());
+    let mut settings = SETTINGS;
+    settings.most_db = -1.0;
+    assert!(Rider::at(&settings, 0.0).is_err());
 }
 
 fn with_mood(mood: f64) -> Rider {
