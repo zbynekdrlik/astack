@@ -90,16 +90,14 @@ fn with_mood(mood: f64) -> Rider {
 #[test]
 fn the_mood_of_speech_stays_as_far_as_it_is_set() {
     // Five minutes at -19, then one at -25: all of it is led back, half, or as
-    // far as the mean of five minutes left the range.
+    // far as the middle of five minutes left the range.
     let out = [0.0, 0.5, 1.0].map(|mood| {
         let mut it = with_mood(mood);
         after(&mut it, 302, TALK, -19.0);
         after(&mut it, 60, TALK, -25.0)
     });
-    let energy = |loudness: f64| 10_f64.powf(loudness / 10.0);
-    let minutes = 10.0 * (0.8 * energy(-19.0) + 0.2 * energy(-25.0)).log10();
     is(out[0], 5.0);
-    is(out[1], -20.0 + (25.0 - minutes) / 2.0);
+    assert!((1.9..2.5).contains(&out[1]), "{}", out[1]);
     is(out[2], 0.0);
 }
 
@@ -107,7 +105,28 @@ fn the_mood_of_speech_stays_as_far_as_it_is_set() {
 fn what_lasts_is_led_back_with_the_mood_too() {
     let mut it = with_mood(1.0);
     after(&mut it, 302, TALK, -19.0);
-    is(after(&mut it, 300, TALK, -25.0), 5.0);
+    is(after(&mut it, 330, TALK, -25.0), 5.0);
+}
+
+#[test]
+fn a_loud_passage_does_not_push_a_soft_speaker_down() {
+    let mut it = with_mood(1.0);
+    is(after(&mut it, 302, TALK, -30.0), 10.0);
+    after(&mut it, 40, TALK, -10.0);
+    // Two minutes later he is heard, and stays so while the loud one is among
+    // the last five minutes.
+    after(&mut it, 120, TALK, -30.0);
+    for _ in 0..240 {
+        let gain = after(&mut it, 1, TALK, -30.0);
+        assert!(gain > 5.0, "{gain}");
+    }
+}
+
+#[test]
+fn a_loud_mood_ends_three_over_the_range() {
+    let mut it = with_mood(1.0);
+    after(&mut it, 302, TALK, -19.0);
+    is(after(&mut it, 60, TALK, -13.0), -2.0);
 }
 
 #[test]
