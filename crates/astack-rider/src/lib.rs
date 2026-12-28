@@ -15,7 +15,10 @@
 //!   music or 5 seconds of nothing, it may be another speaker: for 15 seconds it
 //!   goes at 1 dB a second to where this one belongs. With
 //!   [`mood`](RiderSettings::mood) the last five minutes count beside the 30
-//!   seconds, so that a speaker who is soft for a while stays soft.
+//!   seconds, so that a speaker who is soft for a while stays soft. What comes
+//!   out more than 4 LU over the range goes down at 1 dB a second, and who is
+//!   6 LU louder than the last minutes for 8 seconds and over the range is
+//!   another speaker, also without a pause.
 //! - **Music** is judged by the full passages of its last two and a half
 //!   minutes, so a quiet verse or a climax does not count as the loudness of the
 //!   song. It is led at 0.05 dB a second, and nothing is added while it is quiet
@@ -77,6 +80,12 @@ const QUIET: f64 = 4.0;
 const NOW: u32 = 8;
 /// Music so many LU over its range is no climax, and speech no mood.
 const CLIMAX: f64 = 3.0;
+/// Speech of so many seconds, so many LU over its range, is too loud at once.
+const PHRASE: u32 = 3;
+const TOO_LOUD: f64 = 4.0;
+/// Somebody is another one who is so many LU louder than the last minutes, for
+/// as long as `NOW`.
+const LOUDER: f64 = 6.0;
 
 /// What is happening.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +186,19 @@ impl Rider {
         })
     }
 
+    /// Goes on from a gain that is given already, as after a restart of the
+    /// application. One beyond `most_db` is led back within it.
+    ///
+    /// # Errors
+    ///
+    /// Names a setting out of its range, or a gain over 20 dB up or down.
+    pub fn at(settings: &RiderSettings, gain_db: f64) -> Result<Self, SettingError> {
+        check(&[("the gain (dB)", gain_db, -20.0, 20.0)])?;
+        let mut it = Self::new(settings)?;
+        it.gain = gain_db;
+        Ok(it)
+    }
+
     /// Sets it anew; the gain goes to its new place at its usual pace.
     ///
     /// # Errors
@@ -200,8 +222,9 @@ impl Rider {
     /// LUFS. Gives the gain in dB.
     ///
     /// After a change the first two seconds are left out, as that loudness still
-    /// holds the sound before it; a flicker as short as that changes nothing. Two speakers in a row are told apart only by
-    /// what is between them, so a silence should be told as nothing.
+    /// holds the sound before it; a flicker as short as that changes nothing. A softer
+    /// speaker after a louder one is told apart only by what is between them, so
+    /// a silence should be told as nothing.
     pub fn second(&mut self, kind: Option<Kind>, loudness: f64) -> f64 {
         if self.told != kind {
             self.told = kind;
@@ -224,8 +247,7 @@ impl Rider {
         if self.last != Some(kind) || self.away >= AWAY {
             self.last = Some(kind);
             self.lasts = 0;
-            self.speech.clear();
-            self.minutes.clear();
+            self.forget_speaker();
             self.returns = self.music_had.is_some();
         }
         self.away = 0;
@@ -247,11 +269,33 @@ impl Rider {
         }
     }
 
+    fn forget_speaker(&mut self) {
+        self.speech.clear();
+        self.minutes.clear();
+    }
+
+    /// Whether somebody louder speaks now, without a pause before.
+    fn is_another(&self) -> bool {
+        let now = self.speech.newest(NOW);
+        self.lasts > FRESH
+            && now > self.minutes.middle() + LOUDER
+            && now + self.gain > self.settings.speech.to_lufs
+    }
+
     /// Where the gain goes in speech, and how fast up and down.
     fn speech(&mut self, loudness: f64) -> (f64, f64, f64) {
         self.speech.push(loudness);
+        if self.is_another() {
+            self.forget_speaker();
+            self.speech.push(loudness);
+            self.lasts = 1;
+        }
         let lately = self.speech.without_gaps();
         self.minutes.push(lately);
+        let most = self.settings.speech.to_lufs + TOO_LOUD - self.speech.newest(PHRASE);
+        if self.gain > most {
+            return (most, FAST, FAST);
+        }
         if self.lasts < FIRST_WORDS {
             return (self.gain, FAST, FAST);
         }

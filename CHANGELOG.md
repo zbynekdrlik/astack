@@ -2,6 +2,17 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.15.0
+
+No sound changes, but the gains of `astack-rider` do where somebody becomes much louder without a pause (#23).
+
+- What comes out more than 4 LU over the range for speech goes down at 1 dB a second. Before, it took the usual 0.3 dB.
+- Who is more than 6 LU louder than the last five minutes, for 8 seconds and over the range, is another speaker and is brought in like one. Somebody 10 dB louder is in the range after some 10 seconds instead of 20 or, with `mood`, minutes. In two services with one speaker nobody was taken for another one, and what `mood` leaves is the same.
+- `Rider::at(settings, gain_db)` goes on from a gain that is given already, as after a restart.
+- Not known without a pause: a softer speaker after a louder one, who may as well be the same one in a prayer, and one less than 6 LU louder. They are led as before.
+
+What to do: nothing. An application that began a new rider for a louder speaker can leave that to this one; doing it for each loud second costs what `mood` keeps.
+
 ## 0.14.0
 
 No sound changes, and the gains of `astack-rider` stay the same as long as `mood` is 0. New is how much of the mood it leaves in speech (#23).
