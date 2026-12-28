@@ -13,7 +13,9 @@
 //! - **Speech** is judged by its last 30 seconds, gaps between the words left
 //!   out, and led back at 0.2 dB a second up and 0.3 down. When it begins after
 //!   music or 5 seconds of nothing, it may be another speaker: for 15 seconds it
-//!   goes at 1 dB a second to where this one belongs.
+//!   goes at 1 dB a second to where this one belongs. With
+//!   [`mood`](RiderSettings::mood) the last five minutes count beside the 30
+//!   seconds, so that a speaker who is soft for a while stays soft.
 //! - **Music** is judged by the full passages of its last two and a half
 //!   minutes, so a quiet verse or a climax does not count as the loudness of the
 //!   song. It is led at 0.05 dB a second, and nothing is added while it is quiet
@@ -66,6 +68,9 @@ const FIRST_WORDS: u32 = 4;
 /// After so many seconds the way back to the gain of the last music ends, as far
 /// as it came.
 const WAY: u32 = 30;
+/// Speech is judged by so many of its last seconds, and with the mood by so many.
+const SENTENCES: u32 = 30;
+const MINUTES: usize = 300;
 /// Up and down else, in dB a second.
 const SPEECH: (f64, f64) = (0.2, 0.3);
 const MUSIC: (f64, f64) = (0.05, 0.05);
@@ -104,6 +109,11 @@ pub struct RiderSettings {
     pub music: Range,
     /// The most it changes the level, up or down, in dB, from 0 to 20.
     pub most_db: f64,
+    /// How much of the mood stays in speech, from 0 to 1: at 0 whatever lasts
+    /// longer than half a minute is led back into the range, at 1 a speaker who
+    /// is softer or louder for some minutes stays so.
+    #[serde(default)]
+    pub mood: f64,
 }
 
 impl RiderSettings {
@@ -112,6 +122,7 @@ impl RiderSettings {
             speech,
             music,
             most_db,
+            mood,
         } = self;
         check(&[
             ("speech from (LUFS)", speech.from_lufs, -40.0, 0.0),
@@ -119,6 +130,7 @@ impl RiderSettings {
             ("music from (LUFS)", music.from_lufs, -40.0, 0.0),
             ("music to (LUFS)", music.to_lufs, music.from_lufs, 0.0),
             ("a range (dB) of", *most_db, 0.0, 20.0),
+            ("the mood", *mood, 0.0, 1.0),
         ])
     }
 }
@@ -126,7 +138,7 @@ impl RiderSettings {
 /// Follows one programme.
 pub struct Rider {
     settings: RiderSettings,
-    speech: Lasting<30>,
+    speech: Lasting<MINUTES>,
     music: Lasting<150>,
     /// What was told last, and how many seconds are still to be left out.
     told: Option<Kind>,
@@ -239,7 +251,10 @@ impl Rider {
         if self.lasts < FIRST_WORDS {
             return (self.gain, FAST, FAST);
         }
-        let to = self.towards(self.settings.speech, self.speech.without_gaps());
+        let mood = self.settings.mood;
+        let judged = (1.0 - mood) * self.speech.without_gaps(SENTENCES)
+            + mood * self.speech.without_gaps(u32::MAX);
+        let to = self.towards(self.settings.speech, judged);
         let (up, down) = if self.lasts <= FRESH {
             (FAST, FAST)
         } else {

@@ -34,9 +34,11 @@ impl<const N: usize> Lasting<N> {
         self.row.iter().copied().take(self.count)
     }
 
-    pub fn without_gaps(&self) -> f64 {
-        let gap = GAP * mean(self.seconds().map(energy));
-        level(mean(self.seconds().map(energy).filter(|e| *e > gap)))
+    /// The mean of the newest seconds, so many, without the gaps between words.
+    pub fn without_gaps(&self, seconds: u32) -> f64 {
+        let newest = || self.seconds().take(seconds as usize).map(energy);
+        let gap = GAP * mean(newest());
+        level(mean(newest().filter(|e| *e > gap)))
     }
 
     /// The loudness that a fifth of the newest seconds reaches, of so many.
@@ -84,12 +86,14 @@ mod tests {
 
     #[test]
     fn a_gap_does_not_count_and_a_soft_word_does() {
-        is(with::<9>(&[-20.0]).without_gaps(), -20.0);
-        is(with::<9>(&[-20.0, -20.0, -34.0]).without_gaps(), -20.0);
-        let soft = with::<9>(&[-20.0, -20.0, -28.0]).without_gaps();
+        is(with::<9>(&[-20.0]).without_gaps(99), -20.0);
+        is(with::<9>(&[-20.0, -20.0, -34.0]).without_gaps(99), -20.0);
+        let soft = with::<9>(&[-20.0, -20.0, -28.0]).without_gaps(99);
         is(soft, level((0.02 + energy(-28.0)) / 3.0));
         // Exactly ten times softer than the mean of both is a gap.
-        is(with::<9>(&[0.0, level(1.0 / 19.0)]).without_gaps(), 0.0);
+        is(with::<9>(&[0.0, level(1.0 / 19.0)]).without_gaps(99), 0.0);
+        // Only the newest are asked, for the gap too.
+        is(with::<9>(&[0.0, -20.0, -20.0]).without_gaps(2), -20.0);
     }
 
     #[test]
@@ -106,13 +110,13 @@ mod tests {
 
     #[test]
     fn only_the_last_seconds_count() {
-        is(with::<2>(&[-1.0, -20.0, -20.0]).without_gaps(), -20.0);
+        is(with::<2>(&[-1.0, -20.0, -20.0]).without_gaps(99), -20.0);
         is(with::<2>(&[-1.0, -20.0, -20.0]).full(99), -20.0);
         is(with::<9>(&[-1.0, -20.0, -20.0]).newest(2), -20.0);
         is(with::<9>(&[-20.0]).newest(2), -20.0);
         let mut it = with::<9>(&[-1.0]);
         it.clear();
         it.push(-20.0);
-        is(it.without_gaps(), -20.0);
+        is(it.without_gaps(99), -20.0);
     }
 }
