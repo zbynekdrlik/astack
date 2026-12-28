@@ -138,36 +138,98 @@ fn who_is_another_speaker() {
     }
 }
 
-/// Somebody speaks now at -30 LUFS, for so long; so loud the last minutes were,
-/// so loud the one before, and the gain. The range ends at -18.
-fn minutes_of(lasts: u32, minutes: f64, before: f64, gain: f64) -> Option<f64> {
-    let mut it = Rider::at(&SETTINGS, gain).unwrap();
-    it.lasts = lasts;
-    it.minutes.push(minutes);
-    it.before = Some(it.minutes);
-    it.before.as_mut().unwrap().clear();
-    it.before.as_mut().unwrap().push(before);
-    (0..NOW).for_each(|_| it.speech.push(-30.0));
-    it.another().map(|minutes| minutes.middle(u32::MAX))
+#[test]
+fn the_edges_of_who_is_louder() {
+    // For how long, how loud the last minutes were, and the gain. It is 0 LUFS
+    // now, and the range ends at -18.
+    for (lasts, minutes, gain, is_louder) in [
+        (16, -6.1, -17.9, true),
+        (15, -6.1, -17.9, false),
+        (16, -6.0, -17.9, false),
+        (16, -6.1, -18.0, false),
+    ] {
+        let mut it = Rider::at(&SETTINGS, gain).unwrap();
+        it.lasts = lasts;
+        it.minutes.push(minutes);
+        (0..NOW).for_each(|_| it.speech.push(0.0));
+        assert_eq!(
+            it.louder(),
+            is_louder.then_some(0.0),
+            "{lasts} {minutes} {gain}"
+        );
+    }
 }
 
 #[test]
-fn the_edges_of_who_is_another_speaker() {
-    let is_new = |minutes: Option<f64>| minutes.is_some_and(f64::is_nan);
-    assert!(is_new(minutes_of(16, -36.1, -60.0, 12.1)));
-    assert!(!is_new(minutes_of(15, -36.1, -60.0, 12.1)));
-    assert!(!is_new(minutes_of(16, -36.0, -60.0, 12.1)));
-    assert!(!is_new(minutes_of(16, -36.1, -60.0, 12.0)));
-    for before in [-32.9, -30.0, -27.1] {
-        assert_eq!(minutes_of(299, -23.9, before, 0.0), Some(before));
-        assert_eq!(minutes_of(16, -23.9, before, 0.0), Some(before));
-        assert_eq!(minutes_of(15, -23.9, before, 0.0), None);
-        assert_eq!(minutes_of(300, -23.9, before, 0.0), None);
-        assert_eq!(minutes_of(16, -24.0, before, 0.0), None);
+fn the_edges_of_who_is_back() {
+    // For how long, how loud it is now, and in two seconds of the twelve; the
+    // one before was at -30, the louder one at -20.
+    for (lasts, now, two, is_back) in [
+        (12, -30.0, -30.0, true),
+        (299, -32.9, -32.9, true),
+        (12, -27.1, -25.1, true),
+        (11, -30.0, -30.0, false),
+        (300, -30.0, -30.0, false),
+        (12, -33.0, -33.0, false),
+        (12, -27.0, -27.0, false),
+        (12, -30.0, -25.0, false),
+    ] {
+        let mut it = rider();
+        it.lasts = lasts;
+        let mut minutes = Lasting::new();
+        minutes.push(-30.0);
+        let louder = -20.0;
+        it.before = Some(Before { minutes, louder });
+        (0..10).for_each(|_| it.speech.push(now));
+        (0..2).for_each(|_| it.speech.push(two));
+        assert_eq!(it.back().is_some(), is_back, "{lasts} {now} {two}");
     }
-    for before in [-33.0, -27.0] {
-        assert_eq!(minutes_of(16, -23.9, before, 0.0), None);
+}
+
+#[test]
+fn who_was_interrupted_is_brought_back() {
+    for (loudness, seconds) in [(-19.0, 7), (-22.0, 10), (-19.0, 200)] {
+        let mut it = with_mood(0.5);
+        is(after(&mut it, 302, TALK, -29.0), 9.0);
+        after(&mut it, seconds, TALK, loudness);
+        let gain = after(&mut it, 30, TALK, -29.0);
+        assert!(gain > 8.5, "{loudness} {seconds}: {gain}");
     }
+}
+
+#[test]
+fn a_quiet_aside_of_the_louder_one_is_not_the_other_one() {
+    let mut it = with_mood(0.5);
+    after(&mut it, 302, TALK, -29.0);
+    is(after(&mut it, 60, TALK, -19.0), 1.0);
+    let gain = after(&mut it, 10, TALK, -28.0);
+    assert!(gain < 2.0, "{gain}");
+    assert!(after(&mut it, 30, TALK, -19.0) < 2.0);
+}
+
+#[test]
+fn a_slow_prayer_is_judged_by_its_words() {
+    let mut it = rider();
+    for _ in 0..60 {
+        after(&mut it, 2, TALK, -25.0);
+        let gain = after(&mut it, 3, TALK, -45.0);
+        assert!(gain < 5.001, "{gain}");
+    }
+    is(it.gain_db(), 5.0);
+}
+
+#[test]
+fn who_gets_louder_and_louder_is_not_led_slower() {
+    let mut it = Rider::at(&SETTINGS, 4.0).unwrap();
+    after(&mut it, 60, TALK, -22.0);
+    let mut loudness = -18.0;
+    let before = it.gain_db();
+    for _ in 0..20 {
+        loudness += 0.1;
+        it.second(TALK, loudness);
+    }
+    let gain = it.gain_db();
+    assert!(gain < before - 3.0, "{before} {gain}");
 }
 
 #[test]
