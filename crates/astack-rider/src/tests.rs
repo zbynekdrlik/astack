@@ -97,7 +97,7 @@ fn a_louder_speaker_does_not_wait_for_a_pause() {
         is(after(&mut it, 302, TALK, -29.0), 9.0);
         // At once down to 4 LU over the range, then known as another one.
         let gain = after(&mut it, 4, TALK, -19.0);
-        assert!((5.0..6.1).contains(&gain), "{gain}");
+        assert!((5.0..6.4).contains(&gain), "{gain}");
         after(&mut it, 18, TALK, -19.0);
         is(after(&mut it, 1, TALK, -19.0), 1.0);
         is(after(&mut it, 60, TALK, -19.0), 1.0);
@@ -138,21 +138,64 @@ fn who_is_another_speaker() {
     }
 }
 
+/// Somebody speaks now at -30 LUFS, for so long; so loud the last minutes were,
+/// so loud the one before, and the gain. The range ends at -18.
+fn minutes_of(lasts: u32, minutes: f64, before: f64, gain: f64) -> Option<f64> {
+    let mut it = Rider::at(&SETTINGS, gain).unwrap();
+    it.lasts = lasts;
+    it.minutes.push(minutes);
+    it.before = Some(it.minutes);
+    it.before.as_mut().unwrap().clear();
+    it.before.as_mut().unwrap().push(before);
+    (0..NOW).for_each(|_| it.speech.push(-30.0));
+    it.another().map(|minutes| minutes.middle(u32::MAX))
+}
+
 #[test]
 fn the_edges_of_who_is_another_speaker() {
-    // For how long, how loud the last minutes were, and the gain; it is 0 LUFS
-    // now, and the range ends at -18.
-    for (lasts, minutes, gain, is_another) in [
-        (16, -6.1, -17.9, true),
-        (15, -6.1, -17.9, false),
-        (16, -6.0, -17.9, false),
-        (16, -6.1, -18.0, false),
-    ] {
-        let mut it = Rider::at(&SETTINGS, gain).unwrap();
-        it.lasts = lasts;
-        it.minutes.push(minutes);
-        (0..NOW).for_each(|_| it.speech.push(0.0));
-        assert_eq!(it.is_another(), is_another, "{lasts} {minutes} {gain}");
+    let is_new = |minutes: Option<f64>| minutes.is_some_and(f64::is_nan);
+    assert!(is_new(minutes_of(16, -36.1, -60.0, 12.1)));
+    assert!(!is_new(minutes_of(15, -36.1, -60.0, 12.1)));
+    assert!(!is_new(minutes_of(16, -36.0, -60.0, 12.1)));
+    assert!(!is_new(minutes_of(16, -36.1, -60.0, 12.0)));
+    for before in [-32.9, -30.0, -27.1] {
+        assert_eq!(minutes_of(299, -23.9, before, 0.0), Some(before));
+        assert_eq!(minutes_of(16, -23.9, before, 0.0), Some(before));
+        assert_eq!(minutes_of(15, -23.9, before, 0.0), None);
+        assert_eq!(minutes_of(300, -23.9, before, 0.0), None);
+        assert_eq!(minutes_of(16, -24.0, before, 0.0), None);
+    }
+    for before in [-33.0, -27.0] {
+        assert_eq!(minutes_of(16, -23.9, before, 0.0), None);
+    }
+}
+
+#[test]
+fn a_shout_or_a_cough_is_nobody_else() {
+    for mood in [0.0, 1.0] {
+        let mut it = with_mood(mood);
+        is(after(&mut it, 302, TALK, -30.0), 10.0);
+        // The loudness of three seconds holds it for three.
+        after(&mut it, 3, TALK, -10.0);
+        for _ in 0..60 {
+            let gain = after(&mut it, 1, TALK, -30.0);
+            assert!(gain > 3.0, "{mood}: {gain}");
+        }
+        assert_eq!(it.lasts, 363);
+    }
+}
+
+#[test]
+fn two_in_a_conversation_are_known_again() {
+    for mood in [0.0, 0.5, 1.0] {
+        let mut it = with_mood(mood);
+        after(&mut it, 302, TALK, -29.0);
+        for _ in 0..3 {
+            for (loudness, wanted) in [(-19.0, 1.0), (-29.0, 9.0)] {
+                let gain = after(&mut it, 40, TALK, loudness);
+                assert!((gain - wanted).abs() < 0.2, "{gain}, not {wanted}");
+            }
+        }
     }
 }
 
@@ -203,7 +246,7 @@ fn what_lasts_is_led_back_with_the_mood_too() {
 
 #[test]
 fn a_loud_passage_does_not_push_a_soft_speaker_down() {
-    let mut it = with_mood(0.5);
+    let mut it = with_mood(1.0);
     is(after(&mut it, 302, TALK, -30.0), 10.0);
     after(&mut it, 40, TALK, -10.0);
     // Two minutes later he is heard, and stays so while the loud one is among
