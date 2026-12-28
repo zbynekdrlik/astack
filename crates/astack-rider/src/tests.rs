@@ -192,7 +192,7 @@ fn who_was_interrupted_is_brought_back() {
         let mut it = with_mood(0.5);
         is(after(&mut it, 302, TALK, -29.0), 9.0);
         after(&mut it, seconds, TALK, loudness);
-        let gain = after(&mut it, 30, TALK, -29.0);
+        let gain = after(&mut it, 55, TALK, -29.0);
         assert!(gain > 8.5, "{loudness} {seconds}: {gain}");
     }
 }
@@ -247,7 +247,7 @@ fn a_slow_prayer_goes_on_after_an_interruption() {
     let before = pray(&mut it, 50);
     assert!((8.9..9.1).contains(&before), "{before}");
     assert!(after(&mut it, 40, TALK, -19.0) < 1.5);
-    let gain = pray(&mut it, 5);
+    let gain = pray(&mut it, 10);
     assert!(gain > 8.5, "{gain}");
 }
 
@@ -306,13 +306,41 @@ fn who_is_new_may_begin_softly() {
 }
 
 #[test]
+fn a_louder_one_with_few_words_is_led_down_too() {
+    for mood in [0.0, 0.5] {
+        let mut it = with_mood(mood);
+        is(after(&mut it, 302, TALK, -29.0), 9.0);
+        for _ in 0..8 {
+            after(&mut it, 3, TALK, -14.0);
+            after(&mut it, 5, TALK, -45.0);
+        }
+        let gain = it.gain_db();
+        // At most 3 LU over the range, and the last steps of the way.
+        assert!(gain < 0.0, "{mood}: {gain}");
+    }
+}
+
+#[test]
+fn soft_keys_in_a_pause_of_the_louder_one_are_not_lifted_fast() {
+    let mut it = with_mood(0.5);
+    after(&mut it, 302, TALK, -29.0);
+    is(after(&mut it, 60, TALK, -19.0), 1.0);
+    let gain = after(&mut it, 20, TALK, -30.0);
+    assert!(gain < 3.1, "{gain}");
+    // One loud second is not the louder one again.
+    after(&mut it, 1, TALK, -19.0);
+    assert!(it.lasts > FRESH);
+    assert!(after(&mut it, 20, TALK, -19.0) < 1.1);
+}
+
+#[test]
 fn two_in_a_conversation_are_known_again() {
     for mood in [0.0, 0.5, 1.0] {
         let mut it = with_mood(mood);
         after(&mut it, 302, TALK, -29.0);
         for _ in 0..3 {
             for (loudness, wanted) in [(-19.0, 1.0), (-29.0, 9.0)] {
-                let gain = after(&mut it, 40, TALK, loudness);
+                let gain = after(&mut it, 60, TALK, loudness);
                 assert!((gain - wanted).abs() < 0.2, "{gain}, not {wanted}");
             }
         }
