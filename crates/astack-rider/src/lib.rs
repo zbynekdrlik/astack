@@ -17,8 +17,9 @@
 //!   [`mood`](RiderSettings::mood) the last five minutes count beside the 30
 //!   seconds, so that a speaker who is soft for a while stays soft. What comes
 //!   out more than 4 LU over the range goes down at 1 dB a second, and who is
-//!   6 LU louder than the last minutes for 8 seconds and over the range is
-//!   another speaker, also without a pause.
+//!   6 LU louder than the last minutes in six of 8 seconds, and over the
+//!   range, is another speaker, also without a pause. When the one before is
+//!   back within 5 minutes, that one is known by the loudness.
 //! - **Music** is judged by the full passages of its last two and a half
 //!   minutes, so a quiet verse or a climax does not count as the loudness of the
 //!   song. It is led at 0.05 dB a second, and nothing is added while it is quiet
@@ -83,9 +84,13 @@ const CLIMAX: f64 = 3.0;
 /// Speech of so many seconds, so many LU over its range, is too loud at once.
 const PHRASE: u32 = 3;
 const TOO_LOUD: f64 = 4.0;
-/// Somebody is another one who is so many LU louder than the last minutes, for
-/// as long as `NOW`.
+/// Somebody is another one who is so many LU louder than the last minutes, in
+/// most of the seconds of `NOW`.
 const LOUDER: f64 = 6.0;
+/// The one before is back who is so near to how loud that one was, up to so
+/// many seconds after.
+const LIKE: f64 = 3.0;
+const BACK: u32 = 300;
 
 /// What is happening.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +153,8 @@ pub struct Rider {
     speech: Lasting<30>,
     /// How loud these 30 seconds were, for the last five minutes.
     minutes: Lasting<300>,
+    /// The same of the speaker before, who gave way without a pause.
+    before: Option<Lasting<300>>,
     music: Lasting<150>,
     /// What was told last, and how many seconds are still to be left out.
     told: Option<Kind>,
@@ -174,6 +181,7 @@ impl Rider {
             settings: *settings,
             speech: Lasting::new(),
             minutes: Lasting::new(),
+            before: None,
             music: Lasting::new(),
             told: None,
             settles: 0,
@@ -222,9 +230,9 @@ impl Rider {
     /// LUFS. Gives the gain in dB.
     ///
     /// After a change the first two seconds are left out, as that loudness still
-    /// holds the sound before it; a flicker as short as that changes nothing. A softer
-    /// speaker after a louder one is told apart only by what is between them, so
-    /// a silence should be told as nothing.
+    /// holds the sound before it; a flicker as short as that changes nothing. Somebody
+    /// who is softer than the one before is told apart only by what is between
+    /// them, so a silence should be told as nothing.
     pub fn second(&mut self, kind: Option<Kind>, loudness: f64) -> f64 {
         if self.told != kind {
             self.told = kind;
@@ -247,7 +255,9 @@ impl Rider {
         if self.last != Some(kind) || self.away >= AWAY {
             self.last = Some(kind);
             self.lasts = 0;
-            self.forget_speaker();
+            self.speech.clear();
+            self.minutes.clear();
+            self.before = None;
             self.returns = self.music_had.is_some();
         }
         self.away = 0;
@@ -269,30 +279,39 @@ impl Rider {
         }
     }
 
-    fn forget_speaker(&mut self) {
-        self.speech.clear();
-        self.minutes.clear();
-    }
-
-    /// Whether somebody louder speaks now, without a pause before.
-    fn is_another(&self) -> bool {
-        let now = self.speech.newest(NOW);
-        self.lasts > FRESH
-            && now > self.minutes.middle() + LOUDER
-            && now + self.gain > self.settings.speech.to_lufs
+    /// The minutes of whoever speaks now, when that is another one than before
+    /// and there was no pause between them: somebody louder, or the softer one
+    /// who had spoken before.
+    fn another(&self) -> Option<Lasting<300>> {
+        // Six of eight seconds are as loud as this, and half of them as that.
+        let most = self.speech.reached(1, 4, NOW);
+        let half = self.speech.reached(1, 2, NOW);
+        let was = self.minutes.middle(u32::MAX);
+        if self.lasts <= FRESH {
+            None
+        } else if most > was + LOUDER && most + self.gain > self.settings.speech.to_lufs {
+            Some(Lasting::new())
+        } else {
+            self.before.filter(|before| {
+                let of_that_one = (half - before.middle(u32::MAX)).abs() < LIKE;
+                of_that_one && half < was - LOUDER && self.lasts < BACK
+            })
+        }
     }
 
     /// Where the gain goes in speech, and how fast up and down.
     fn speech(&mut self, loudness: f64) -> (f64, f64, f64) {
         self.speech.push(loudness);
-        if self.is_another() {
-            self.forget_speaker();
+        if let Some(minutes) = self.another() {
+            self.before = Some(self.minutes);
+            self.minutes = minutes;
+            self.speech.clear();
             self.speech.push(loudness);
             self.lasts = 1;
         }
-        let lately = self.speech.without_gaps();
+        let lately = self.speech.speech();
         self.minutes.push(lately);
-        let most = self.settings.speech.to_lufs + TOO_LOUD - self.speech.newest(PHRASE);
+        let most = self.settings.speech.to_lufs + TOO_LOUD - self.speech.middle(PHRASE);
         if self.gain > most {
             return (most, FAST, FAST);
         }
@@ -300,7 +319,7 @@ impl Rider {
             return (self.gain, FAST, FAST);
         }
         let mood = self.settings.mood;
-        let judged = (1.0 - mood) * lately + mood * self.minutes.middle();
+        let judged = (1.0 - mood) * lately + mood * self.minutes.middle(u32::MAX);
         // However loud the mood, the last half minute does not stay further over
         // the range.
         let to = self.towards(self.settings.speech, judged.max(lately - CLIMAX));

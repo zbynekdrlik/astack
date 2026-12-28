@@ -2,8 +2,12 @@
 
 /// What is ten times softer (10 LU) than the mean is a gap between words.
 const GAP: f64 = 0.1;
+/// Nothing counts for more than so many LU over half of the seconds: a thump
+/// or a shout does not tell how loud somebody speaks.
+const SHOUT: f64 = 6.0;
 
 /// The loudnesses of the last `N` seconds, in LUFS. Asked only after the first.
+#[derive(Clone, Copy)]
 pub struct Lasting<const N: usize> {
     row: [f64; N],
     count: usize,
@@ -34,23 +38,31 @@ impl<const N: usize> Lasting<N> {
         self.row.iter().copied().take(self.count)
     }
 
-    pub fn without_gaps(&self) -> f64 {
-        let gap = GAP * mean(self.seconds().map(energy));
-        level(mean(self.seconds().map(energy).filter(|e| *e > gap)))
+    /// How loud somebody speaks: the gaps between the words left out.
+    pub fn speech(&self) -> f64 {
+        let most = self.reached(1, 2, u32::MAX) + SHOUT;
+        let words = || self.seconds().map(|loudness| energy(loudness.min(most)));
+        let gap = GAP * mean(words());
+        level(mean(words().filter(|e| *e > gap)))
     }
 
-    /// The middle of all, each second as heavy as the next: a loud one does not
-    /// outweigh ten soft ones.
-    pub fn middle(&self) -> f64 {
-        mean(self.seconds())
+    /// The middle of the newest seconds, so many, each as heavy as the next: a
+    /// loud one does not outweigh ten soft ones.
+    pub fn middle(&self, seconds: u32) -> f64 {
+        mean(self.seconds().take(seconds as usize))
     }
 
     /// The loudness that a fifth of the newest seconds reaches, of so many.
     pub fn full(&self, seconds: u32) -> f64 {
+        self.reached(4, 5, seconds)
+    }
+
+    /// The loudness under which `part` of `parts` of the newest seconds are.
+    pub fn reached(&self, part: usize, parts: usize, seconds: u32) -> f64 {
         let mut row = self.row;
         let (heard, _) = row.split_at_mut(self.count.min(seconds as usize));
         heard.sort_unstable_by(f64::total_cmp);
-        let at = heard.len() * 4 / 5;
+        let at = heard.len() * part / parts;
         heard.get(at).copied().unwrap_or(f64::NEG_INFINITY)
     }
 
@@ -90,12 +102,16 @@ mod tests {
 
     #[test]
     fn a_gap_does_not_count_and_a_soft_word_does() {
-        is(with::<9>(&[-20.0]).without_gaps(), -20.0);
-        is(with::<9>(&[-20.0, -20.0, -34.0]).without_gaps(), -20.0);
-        let soft = with::<9>(&[-20.0, -20.0, -28.0]).without_gaps();
+        is(with::<9>(&[-20.0]).speech(), -20.0);
+        is(with::<9>(&[-20.0, -20.0, -34.0]).speech(), -20.0);
+        let soft = with::<9>(&[-20.0, -20.0, -28.0]).speech();
         is(soft, level((0.02 + energy(-28.0)) / 3.0));
-        // Exactly ten times softer than the mean of both is a gap.
-        is(with::<9>(&[0.0, level(1.0 / 19.0)]).without_gaps(), 0.0);
+        // A shout counts for no more than 6 LU over the others.
+        let shout = with::<9>(&[-30.0, -30.0, -30.0, -10.0]).speech();
+        is(shout, level((3.0 * energy(-30.0) + energy(-24.0)) / 4.0));
+        is(with::<9>(&[0.0, level(1.0 / 19.0)]).speech(), 0.0);
+        // Where nothing is heard nobody speaks.
+        assert!(with::<9>(&[f64::NEG_INFINITY]).speech().is_nan());
     }
 
     #[test]
@@ -112,19 +128,20 @@ mod tests {
 
     #[test]
     fn in_the_middle_each_second_weighs_the_same() {
-        is(with::<9>(&[-10.0, -30.0, -30.0, -30.0]).middle(), -25.0);
-        is(with::<2>(&[-10.0, -30.0, -20.0]).middle(), -25.0);
+        is(with::<9>(&[-10.0, -30.0, -30.0, -30.0]).middle(99), -25.0);
+        is(with::<9>(&[-10.0, -20.0, -30.0]).middle(2), -25.0);
+        is(with::<2>(&[-10.0, -30.0, -20.0]).middle(99), -25.0);
     }
 
     #[test]
     fn only_the_last_seconds_count() {
-        is(with::<2>(&[-1.0, -20.0, -20.0]).without_gaps(), -20.0);
+        is(with::<2>(&[-1.0, -20.0, -20.0]).speech(), -20.0);
         is(with::<2>(&[-1.0, -20.0, -20.0]).full(99), -20.0);
         is(with::<9>(&[-1.0, -20.0, -20.0]).newest(2), -20.0);
         is(with::<9>(&[-20.0]).newest(2), -20.0);
         let mut it = with::<9>(&[-1.0]);
         it.clear();
         it.push(-20.0);
-        is(it.without_gaps(), -20.0);
+        is(it.speech(), -20.0);
     }
 }
