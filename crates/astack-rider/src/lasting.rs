@@ -34,11 +34,15 @@ impl<const N: usize> Lasting<N> {
         self.row.iter().copied().take(self.count)
     }
 
-    /// The mean of the newest seconds, so many, without the gaps between words.
-    pub fn without_gaps(&self, seconds: u32) -> f64 {
-        let newest = || self.seconds().take(seconds as usize).map(energy);
-        let gap = GAP * mean(newest());
-        level(mean(newest().filter(|e| *e > gap)))
+    pub fn without_gaps(&self) -> f64 {
+        let gap = GAP * mean(self.seconds().map(energy));
+        level(mean(self.seconds().map(energy).filter(|e| *e > gap)))
+    }
+
+    /// The middle of all, each second as heavy as the next: a loud one does not
+    /// outweigh ten soft ones.
+    pub fn middle(&self) -> f64 {
+        mean(self.seconds())
     }
 
     /// The loudness that a fifth of the newest seconds reaches, of so many.
@@ -86,14 +90,12 @@ mod tests {
 
     #[test]
     fn a_gap_does_not_count_and_a_soft_word_does() {
-        is(with::<9>(&[-20.0]).without_gaps(99), -20.0);
-        is(with::<9>(&[-20.0, -20.0, -34.0]).without_gaps(99), -20.0);
-        let soft = with::<9>(&[-20.0, -20.0, -28.0]).without_gaps(99);
+        is(with::<9>(&[-20.0]).without_gaps(), -20.0);
+        is(with::<9>(&[-20.0, -20.0, -34.0]).without_gaps(), -20.0);
+        let soft = with::<9>(&[-20.0, -20.0, -28.0]).without_gaps();
         is(soft, level((0.02 + energy(-28.0)) / 3.0));
         // Exactly ten times softer than the mean of both is a gap.
-        is(with::<9>(&[0.0, level(1.0 / 19.0)]).without_gaps(99), 0.0);
-        // Only the newest are asked, for the gap too.
-        is(with::<9>(&[0.0, -20.0, -20.0]).without_gaps(2), -20.0);
+        is(with::<9>(&[0.0, level(1.0 / 19.0)]).without_gaps(), 0.0);
     }
 
     #[test]
@@ -109,14 +111,20 @@ mod tests {
     }
 
     #[test]
+    fn in_the_middle_each_second_weighs_the_same() {
+        is(with::<9>(&[-10.0, -30.0, -30.0, -30.0]).middle(), -25.0);
+        is(with::<2>(&[-10.0, -30.0, -20.0]).middle(), -25.0);
+    }
+
+    #[test]
     fn only_the_last_seconds_count() {
-        is(with::<2>(&[-1.0, -20.0, -20.0]).without_gaps(99), -20.0);
+        is(with::<2>(&[-1.0, -20.0, -20.0]).without_gaps(), -20.0);
         is(with::<2>(&[-1.0, -20.0, -20.0]).full(99), -20.0);
         is(with::<9>(&[-1.0, -20.0, -20.0]).newest(2), -20.0);
         is(with::<9>(&[-20.0]).newest(2), -20.0);
         let mut it = with::<9>(&[-1.0]);
         it.clear();
         it.push(-20.0);
-        is(it.without_gaps(99), -20.0);
+        is(it.without_gaps(), -20.0);
     }
 }

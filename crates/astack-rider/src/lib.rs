@@ -68,9 +68,6 @@ const FIRST_WORDS: u32 = 4;
 /// After so many seconds the way back to the gain of the last music ends, as far
 /// as it came.
 const WAY: u32 = 30;
-/// Speech is judged by so many of its last seconds, and with the mood by so many.
-const SENTENCES: u32 = 30;
-const MINUTES: usize = 300;
 /// Up and down else, in dB a second.
 const SPEECH: (f64, f64) = (0.2, 0.3);
 const MUSIC: (f64, f64) = (0.05, 0.05);
@@ -78,7 +75,7 @@ const MUSIC: (f64, f64) = (0.05, 0.05);
 const QUIET: f64 = 4.0;
 /// How loud music is now is that of so many seconds.
 const NOW: u32 = 8;
-/// Music so many LU over its range is no climax.
+/// Music so many LU over its range is no climax, and speech no mood.
 const CLIMAX: f64 = 3.0;
 
 /// What is happening.
@@ -111,7 +108,8 @@ pub struct RiderSettings {
     pub most_db: f64,
     /// How much of the mood stays in speech, from 0 to 1: at 0 whatever lasts
     /// longer than half a minute is led back into the range, at 1 a speaker who
-    /// is softer or louder for some minutes stays so.
+    /// is softer for some minutes stays so, and one who is louder up to 3 LU
+    /// over the range.
     #[serde(default)]
     pub mood: f64,
 }
@@ -138,7 +136,9 @@ impl RiderSettings {
 /// Follows one programme.
 pub struct Rider {
     settings: RiderSettings,
-    speech: Lasting<MINUTES>,
+    speech: Lasting<30>,
+    /// How loud these 30 seconds were, for the last five minutes.
+    minutes: Lasting<300>,
     music: Lasting<150>,
     /// What was told last, and how many seconds are still to be left out.
     told: Option<Kind>,
@@ -164,6 +164,7 @@ impl Rider {
         Ok(Self {
             settings: *settings,
             speech: Lasting::new(),
+            minutes: Lasting::new(),
             music: Lasting::new(),
             told: None,
             settles: 0,
@@ -224,6 +225,7 @@ impl Rider {
             self.last = Some(kind);
             self.lasts = 0;
             self.speech.clear();
+            self.minutes.clear();
             self.returns = self.music_had.is_some();
         }
         self.away = 0;
@@ -248,13 +250,16 @@ impl Rider {
     /// Where the gain goes in speech, and how fast up and down.
     fn speech(&mut self, loudness: f64) -> (f64, f64, f64) {
         self.speech.push(loudness);
+        let lately = self.speech.without_gaps();
+        self.minutes.push(lately);
         if self.lasts < FIRST_WORDS {
             return (self.gain, FAST, FAST);
         }
         let mood = self.settings.mood;
-        let judged = (1.0 - mood) * self.speech.without_gaps(SENTENCES)
-            + mood * self.speech.without_gaps(u32::MAX);
-        let to = self.towards(self.settings.speech, judged);
+        let judged = (1.0 - mood) * lately + mood * self.minutes.middle();
+        // However loud the mood, the last half minute does not stay further over
+        // the range.
+        let to = self.towards(self.settings.speech, judged.max(lately - CLIMAX));
         let (up, down) = if self.lasts <= FRESH {
             (FAST, FAST)
         } else {
