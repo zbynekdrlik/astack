@@ -15,6 +15,7 @@ const SETTINGS: RiderSettings = RiderSettings {
         to_lufs: -12.5,
     },
     most_db: 12.0,
+    mood: 0.0,
 };
 const TALK: Option<Kind> = Some(Kind::Speech);
 const SONG: Option<Kind> = Some(Kind::Music);
@@ -80,6 +81,65 @@ fn a_speaker_who_changes_is_followed_slowly() {
         let before = it.gain_db();
         is(after(&mut it, 5, TALK, loudness), before + 5.0 * way);
     }
+}
+
+fn with_mood(mood: f64) -> Rider {
+    Rider::new(&RiderSettings { mood, ..SETTINGS }).unwrap()
+}
+
+#[test]
+fn the_mood_of_speech_stays_as_far_as_it_is_set() {
+    // Five minutes at -19, then one at -25: all of it is led back, half, or as
+    // far as the middle of five minutes left the range.
+    let out = [0.0, 0.5, 1.0].map(|mood| {
+        let mut it = with_mood(mood);
+        after(&mut it, 302, TALK, -19.0);
+        after(&mut it, 60, TALK, -25.0)
+    });
+    is(out[0], 5.0);
+    assert!((1.9..2.5).contains(&out[1]), "{}", out[1]);
+    is(out[2], 0.0);
+}
+
+#[test]
+fn what_lasts_is_led_back_with_the_mood_too() {
+    let mut it = with_mood(1.0);
+    after(&mut it, 302, TALK, -19.0);
+    is(after(&mut it, 330, TALK, -25.0), 5.0);
+}
+
+#[test]
+fn a_loud_passage_does_not_push_a_soft_speaker_down() {
+    let mut it = with_mood(1.0);
+    is(after(&mut it, 302, TALK, -30.0), 10.0);
+    after(&mut it, 40, TALK, -10.0);
+    // Two minutes later he is heard, and stays so while the loud one is among
+    // the last five minutes.
+    after(&mut it, 120, TALK, -30.0);
+    for _ in 0..240 {
+        let gain = after(&mut it, 1, TALK, -30.0);
+        assert!(gain > 5.0, "{gain}");
+    }
+}
+
+#[test]
+fn a_loud_mood_ends_three_over_the_range() {
+    let mut it = with_mood(1.0);
+    after(&mut it, 302, TALK, -19.0);
+    is(after(&mut it, 60, TALK, -13.0), -2.0);
+}
+
+#[test]
+fn a_new_speaker_is_brought_in_as_fast_with_the_mood() {
+    is(after(&mut with_mood(1.0), 11, TALK, -26.0), 6.0);
+}
+
+#[test]
+fn settings_without_the_mood_are_as_before() {
+    let old = r#"{"speech":{"from_lufs":-20,"to_lufs":-18},
+        "music":{"from_lufs":-15,"to_lufs":-12.5},"most_db":12}"#;
+    let read: RiderSettings = serde_json::from_str(old).unwrap();
+    assert_eq!(read, SETTINGS);
 }
 
 #[test]
@@ -241,13 +301,15 @@ fn new_settings_are_gone_to_and_wrong_ones_refused() {
     it.set(&settings).unwrap();
     is(after(&mut it, 60, None, -26.0), 6.0);
     is(after(&mut it, 60, TALK, -26.0), 3.0);
-    let wrong: [fn(&mut RiderSettings); 6] = [
+    let wrong: [fn(&mut RiderSettings); 8] = [
         |s| s.speech.from_lufs = -41.0,
         |s| s.speech.to_lufs = -20.1,
         |s| s.music.from_lufs = f64::NAN,
         |s| s.music.to_lufs = 0.1,
         |s| s.most_db = -0.1,
         |s| s.most_db = 20.1,
+        |s| s.mood = -0.1,
+        |s| s.mood = 1.1,
     ];
     for wrong in wrong {
         let mut settings = SETTINGS;

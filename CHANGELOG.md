@@ -2,6 +2,15 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.14.0
+
+No sound changes, and the gains of `astack-rider` stay the same as long as `mood` is 0. New is how much of the mood it leaves in speech (#23).
+
+- `astack-rider`: `RiderSettings` has `mood`, from 0 to 1. At 0 speech is judged by its last 30 seconds as before: on the loudness curves of two services less than half of a difference between soft and loud that lasted three minutes was left. At 0.5 some three quarters are left, at 1 four fifths or more, because the last five minutes count. Louder than 3 LU over the range it does not stay. The general loudness is held a little less closely: 2 % of the time more than 3 dB beside the target at 0, 4 to 6 % at 0.5, 7 to 13 % at 1, where it was 90 % without the rider.
+- After five seconds told as nothing it may be another speaker, who is brought into the range as before.
+
+What to do: whoever builds `RiderSettings` in Rust adds `mood: 0.0` for the gains of before. Stored settings without it are read as 0.
+
 ## 0.13.0
 
 No sound changes. New is the spectrum of a sound for a picture, as the mastering page of smixer shows it (#28).

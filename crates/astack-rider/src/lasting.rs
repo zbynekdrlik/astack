@@ -39,6 +39,12 @@ impl<const N: usize> Lasting<N> {
         level(mean(self.seconds().map(energy).filter(|e| *e > gap)))
     }
 
+    /// The middle of all, each second as heavy as the next: a loud one does not
+    /// outweigh ten soft ones.
+    pub fn middle(&self) -> f64 {
+        mean(self.seconds())
+    }
+
     /// The loudness that a fifth of the newest seconds reaches, of so many.
     pub fn full(&self, seconds: u32) -> f64 {
         let mut row = self.row;
@@ -102,6 +108,12 @@ mod tests {
         // The newest five are -6 to -10.
         is(with::<20>(&ten).full(5), -6.0);
         assert_eq!(with::<10>(&[]).full(99), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn in_the_middle_each_second_weighs_the_same() {
+        is(with::<9>(&[-10.0, -30.0, -30.0, -30.0]).middle(), -25.0);
+        is(with::<2>(&[-10.0, -30.0, -20.0]).middle(), -25.0);
     }
 
     #[test]
