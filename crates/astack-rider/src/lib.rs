@@ -19,7 +19,8 @@
 //!   out more than 4 LU over the range goes down at 1 dB a second, and who is
 //!   6 LU louder than the last minutes in six of 8 seconds, and over the
 //!   range, is another speaker, also without a pause. When the one before is
-//!   back within 5 minutes, that one is known by the loudness.
+//!   back within 5 minutes, that one is known by the loudness, and the
+//!   louder one does not count any more.
 //! - **Music** is judged by the full passages of its last two and a half
 //!   minutes, so a quiet verse or a climax does not count as the loudness of the
 //!   song. It is led at 0.05 dB a second, and nothing is added while it is quiet
@@ -87,8 +88,9 @@ const TOO_LOUD: f64 = 4.0;
 /// Somebody is another one who is so many LU louder than the last minutes, in
 /// most of the seconds of `NOW`.
 const LOUDER: f64 = 6.0;
-/// Nothing counts for more than so many LU over the last minutes: a thump or a
-/// shout does not tell how loud somebody speaks.
+/// Nothing counts for more than so many LU over the last minutes, unless a fifth
+/// of the last seconds do: a thump or a shout does not tell how loud somebody
+/// speaks.
 const SHOUT: f64 = 6.0;
 /// The one before is back who is so near to how loud that one was, for so many
 /// seconds but one, up to so many after.
@@ -312,31 +314,30 @@ impl Rider {
         is_back.then_some(minutes)
     }
 
-    /// Whether the one who speaks now is another one than before.
-    fn turn(&mut self) -> bool {
+    /// Looks whether another one speaks now than before.
+    fn turn(&mut self) {
         if let Some(louder) = self.louder() {
             let minutes = std::mem::replace(&mut self.minutes, Lasting::new());
             self.before = Some(Before { minutes, louder });
-            true
+            self.speech.keep(1);
+            self.lasts = 1;
         } else if let Some(minutes) = self.back() {
+            // Not at the pace for somebody new: soft keys in a pause of the louder
+            // one may sound like that as well.
             self.minutes = minutes;
             self.before = None;
-            true
-        } else {
-            false
+            self.speech.keep(SENTENCE);
+            self.lasts = FRESH + 1;
         }
     }
 
     /// Where the gain goes in speech, and how fast up and down.
     fn speech(&mut self, loudness: f64) -> (f64, f64, f64) {
         self.speech.push(loudness);
-        if self.turn() {
-            self.speech.clear();
-            self.speech.push(loudness);
-            self.lasts = 1;
-        }
+        self.turn();
         let shout = if self.lasts > FRESH {
-            self.minutes.middle(u32::MAX) + SHOUT
+            let shout = self.minutes.middle(u32::MAX) + SHOUT;
+            shout.max(self.speech.full(u32::MAX))
         } else {
             LOUDEST
         };

@@ -21,6 +21,11 @@ impl<const N: usize> Lasting<N> {
         self.count = 0;
     }
 
+    /// Forgets all but the newest, so many.
+    pub fn keep(&mut self, seconds: u32) {
+        self.count = self.count.min(seconds as usize);
+    }
+
     pub fn push(&mut self, loudness: f64) {
         self.row.rotate_right(1);
         if let Some(newest) = self.row.first_mut() {
@@ -139,7 +144,11 @@ mod tests {
         is(with::<9>(&[-20.0]).newest(2), -20.0);
         let mut it = with::<9>(&[-1.0]);
         it.clear();
+        it.push(-9.0);
         it.push(-20.0);
+        it.keep(2);
+        is(it.middle(99), -14.5);
+        it.keep(1);
         is(it.speech(99, 0.0), -20.0);
     }
 }
