@@ -2,8 +2,8 @@
 
 /// What is ten times softer (10 LU) than the mean is a gap between words.
 const GAP: f64 = 0.1;
-/// Nothing counts for more than so many LU over half of the seconds: a thump
-/// or a shout does not tell how loud somebody speaks.
+/// Nothing counts for more than so many LU over what a fifth of the seconds
+/// reach: a thump or a shout does not tell how loud somebody speaks.
 const SHOUT: f64 = 6.0;
 
 /// The loudnesses of the last `N` seconds, in LUFS. Asked only after the first.
@@ -40,7 +40,7 @@ impl<const N: usize> Lasting<N> {
 
     /// How loud somebody speaks: the gaps between the words left out.
     pub fn speech(&self) -> f64 {
-        let most = self.reached(1, 2, u32::MAX) + SHOUT;
+        let most = self.full(u32::MAX) + SHOUT;
         let words = || self.seconds().map(|loudness| energy(loudness.min(most)));
         let gap = GAP * mean(words());
         level(mean(words().filter(|e| *e > gap)))
@@ -107,8 +107,11 @@ mod tests {
         let soft = with::<9>(&[-20.0, -20.0, -28.0]).speech();
         is(soft, level((0.02 + energy(-28.0)) / 3.0));
         // A shout counts for no more than 6 LU over the others.
-        let shout = with::<9>(&[-30.0, -30.0, -30.0, -10.0]).speech();
-        is(shout, level((3.0 * energy(-30.0) + energy(-24.0)) / 4.0));
+        let shout = with::<9>(&[-30.0, -30.0, -30.0, -30.0, -30.0, -10.0]).speech();
+        is(shout, level((5.0 * energy(-30.0) + energy(-24.0)) / 6.0));
+        // Words are no shouts where there are more gaps than words.
+        let slow = with::<9>(&[-45.0, -45.0, -25.0, -45.0, -25.0]).speech();
+        is(slow, -25.0);
         is(with::<9>(&[0.0, level(1.0 / 19.0)]).speech(), 0.0);
         // Where nothing is heard nobody speaks.
         assert!(with::<9>(&[f64::NEG_INFINITY]).speech().is_nan());
