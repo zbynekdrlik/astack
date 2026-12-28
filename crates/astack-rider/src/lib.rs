@@ -87,6 +87,9 @@ const TOO_LOUD: f64 = 4.0;
 /// Somebody is another one who is so many LU louder than the last minutes, in
 /// most of the seconds of `NOW`.
 const LOUDER: f64 = 6.0;
+/// Nothing counts for more than so many LU over the last minutes: a thump or a
+/// shout does not tell how loud somebody speaks.
+const SHOUT: f64 = 6.0;
 /// The one before is back who is so near to how loud that one was, for so many
 /// seconds but one, up to so many after.
 const LIKE: f64 = 3.0;
@@ -274,9 +277,11 @@ impl Rider {
             self.lasts = self.lasts.saturating_add(1);
             let (to, up, down) = match kind {
                 Kind::Speech => self.speech(now),
-                Kind::Music => self.music(now),
+                Kind::Music => {
+                    let (to, up, down) = self.music(now);
+                    (self.within(to), up, down)
+                }
             };
-            let to = to.clamp(-self.settings.most_db, self.settings.most_db);
             self.gain = to.clamp(self.gain - down, self.gain + up);
             if kind == Kind::Music {
                 self.returns &= self.music_had != Some(self.gain) && self.lasts < WAY;
@@ -301,7 +306,7 @@ impl Rider {
     fn back(&self) -> Option<Lasting<300>> {
         let Before { minutes, louder } = self.before?;
         let was = minutes.middle(u32::MAX);
-        let is_like = (self.speech.reached(1, 2, SENTENCE) - was).abs() < LIKE;
+        let is_like = (self.speech.speech(SENTENCE, LOUDEST) - was).abs() < LIKE;
         let is_softer = self.speech.reached(5, 6, SENTENCE) < was.midpoint(louder);
         let is_back = is_like && is_softer && (SENTENCE..BACK).contains(&self.lasts);
         is_back.then_some(minutes)
@@ -330,7 +335,12 @@ impl Rider {
             self.speech.push(loudness);
             self.lasts = 1;
         }
-        let lately = self.speech.speech();
+        let shout = if self.lasts > FRESH {
+            self.minutes.middle(u32::MAX) + SHOUT
+        } else {
+            LOUDEST
+        };
+        let lately = self.speech.speech(u32::MAX, shout);
         self.minutes.push(lately);
         let to = if self.lasts < FIRST_WORDS {
             self.gain
@@ -339,7 +349,7 @@ impl Rider {
         };
         // Down at once as far as it is too loud, and never slower for that.
         let most = self.settings.speech.to_lufs + TOO_LOUD - self.speech.middle(PHRASE);
-        (to.min(most), FAST, FAST)
+        (to.min(most.max(-self.settings.most_db)), FAST, FAST)
     }
 
     /// The gain in a second from now, when nothing is too loud at once.
@@ -349,6 +359,7 @@ impl Rider {
         // However loud the mood, the last half minute does not stay further over
         // the range.
         let to = self.towards(self.settings.speech, judged.max(lately - CLIMAX));
+        let to = self.within(to);
         let (up, down) = if self.lasts <= FRESH {
             (FAST, FAST)
         } else {
@@ -380,6 +391,11 @@ impl Rider {
             to
         };
         (to, MUSIC.0, MUSIC.1)
+    }
+
+    /// A gain no further up or down than it may be.
+    fn within(&self, gain: f64) -> f64 {
+        gain.clamp(-self.settings.most_db, self.settings.most_db)
     }
 
     /// The gain nearest to the one now that brings `loudness` into `range`.

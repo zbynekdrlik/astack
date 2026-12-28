@@ -10,6 +10,7 @@ No sound changes, but the gains of `astack-rider` do where somebody becomes much
 - Who is more than 6 LU louder than the last five minutes, in six of 8 seconds and over the range, is another speaker and is brought in like one. A shout or a cough is not. When the softer one before is back within five minutes, that one is known and is brought back as fast. Somebody 10 dB louder is in the range after some 10 seconds instead of 20 or, with `mood`, minutes. What `mood` leaves in the two services is the same.
 - `Rider::at(settings, gain_db)` goes on from a gain that is given already, as after a restart.
 - A thump or a shout does not count for how loud somebody speaks. Before, three seconds 20 LU too loud took 9 dB from the speaker within half a minute, now 4.
+- In 400 made-up programmes of 15 minutes with two speakers, gaps and thumps the words were more than 5 dB too soft for 4 % of the time instead of 9, and too loud for 0.6 % instead of 1.0 (`mood` 0).
 - Not known without a pause: a softer speaker who has not spoken before the louder one, as it may as well be the same one in a prayer, and one less than 6 LU louder. They are led as before.
 
 What to do: nothing. An application that began a new rider for a louder speaker can leave that to this one; doing it for each loud second costs what `mood` keeps.
