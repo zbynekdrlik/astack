@@ -6,6 +6,14 @@ pub(crate) type Quantum = [Vec<f64>; 2];
 /// The same as the plug-ins get and give it.
 pub(crate) type Single = [Vec<f32>; 2];
 
+pub(crate) fn halves([left, right]: &Quantum) -> [&[f64]; 2] {
+    [left, right]
+}
+
+pub(crate) fn halves_mut([left, right]: &mut Quantum) -> [&mut [f64]; 2] {
+    [left, right]
+}
+
 pub(crate) fn to_single(from: &Quantum, to: &mut Single) {
     for (to, from) in to.iter_mut().zip(from) {
         for (to, from) in to.iter_mut().zip(from) {

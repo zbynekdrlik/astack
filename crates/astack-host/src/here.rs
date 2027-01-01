@@ -1,13 +1,14 @@
 //! The plug-ins' process as a child of this one: the way of the sound to it and
 //! back, by plughost.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use plughost::{
-    BlockContext, ChainCanceller, Events, FallbackReason, HostIdentity, RealtimeConfig,
+    BlockContext, ChainCanceller, ChainSlot, Events, FallbackReason, HostIdentity, RealtimeConfig,
     RealtimeEndpoint, RealtimeOutput, SpawnOptions, Timeouts,
 };
 
@@ -15,6 +16,7 @@ use crate::chain::{Chain, HostError, Plugin, Sound};
 use crate::gather::Single;
 use crate::keeper::Keeper;
 use crate::live::{AHEAD, Setting, added};
+use crate::room::Room;
 use crate::way::{Answer, Came, Shared, Since};
 
 /// How the sound goes.
@@ -81,22 +83,24 @@ pub(crate) fn open(
         block: quantum,
         live: true,
     };
-    // A chain that waits for an answer is not looked after, so how long that may
-    // be is not left to plughost.
-    let mut timeouts = Timeouts::default();
-    timeouts.load = Duration::from_secs(60);
-    timeouts.control = patience;
-    let mut options = SpawnOptions::new(HostIdentity::default(), timeouts);
-    options.canceller = Some(canceller.clone());
-    let mut chain = Chain::start(application, plugins, sound, options, room, variables)?;
-    let snapshot = chain.inner.snapshot()?.slots;
-    // The dry sound is ours, not plughost's `Fallback::Dry`: plughost plays
-    // the plug-ins as soon as they run again, when their own delays are
-    // still empty, and that is silence (smixer#4).
-    let endpoint = chain.inner.realtime_endpoint(&pace.config(quantum))?;
+    let Started {
+        chain,
+        snapshot,
+        endpoint,
+        latency,
+    } = start(
+        application,
+        plugins,
+        sound,
+        None,
+        (room, variables),
+        &pace.config(quantum),
+        patience,
+        canceller,
+    )?;
     // What plughost does not know of.
     let unknown = added(quantum) - pace.ahead() * quantum;
-    let latency = chain.inner.start_realtime()? as usize + unknown;
+    let latency = latency + unknown;
     let longest = added(quantum) + rate as usize;
     if latency > longest {
         return Err(HostError::TooLong { frames: latency });
@@ -113,6 +117,49 @@ pub(crate) fn open(
     };
     let keeper = Keeper::start(chain, snapshot, shared, unknown, longest, patience)?;
     Ok((here, keeper))
+}
+
+/// A process whose plug-ins wait for sound.
+pub(crate) struct Started {
+    pub(crate) chain: Chain,
+    pub(crate) snapshot: Vec<ChainSlot>,
+    pub(crate) endpoint: RealtimeEndpoint,
+    /// As plughost knows it.
+    pub(crate) latency: usize,
+}
+
+/// Starts one in `place`, its room with its variables.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start(
+    application: &Path,
+    plugins: &[Plugin],
+    sound: Sound,
+    key: Option<usize>,
+    (room, variables): (&Room, &[(OsString, OsString)]),
+    config: &RealtimeConfig,
+    patience: Duration,
+    canceller: &ChainCanceller,
+) -> Result<Started, HostError> {
+    // A chain that waits for an answer is not looked after, so how long that may
+    // be is not left to plughost.
+    let mut timeouts = Timeouts::default();
+    timeouts.load = Duration::from_secs(60);
+    timeouts.control = patience;
+    let mut options = SpawnOptions::new(HostIdentity::default(), timeouts);
+    options.canceller = Some(canceller.clone());
+    let mut chain = Chain::start(application, plugins, sound, key, options, room, variables)?;
+    let snapshot = chain.inner.snapshot()?.slots;
+    // The dry sound is ours, not plughost's `Fallback::Dry`: plughost plays
+    // the plug-ins as soon as they run again, when their own delays are
+    // still empty, and that is silence (smixer#4).
+    let endpoint = chain.inner.realtime_endpoint(config)?;
+    let latency = chain.inner.start_realtime()? as usize;
+    Ok(Started {
+        chain,
+        snapshot,
+        endpoint,
+        latency,
+    })
 }
 
 impl Here {

@@ -338,3 +338,41 @@ fn a_window_is_worked_and_the_settings_follow() {
         }
     }
 }
+
+/// Seven chains as in the hall, one of them with a second input. How fast they
+/// are is printed for who reads it: a computer that runs other tests beside this
+/// one proves nothing about one that plays.
+#[test]
+fn chains_that_add_no_delay_are_measured() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugin = astack_testplug::install(folder.path()).expect("the test plug-in was built");
+    let plugin = text(&plugin);
+    let chains = [plugin; 7].join(" + ");
+    for busy in ["0", "4"] {
+        let mut arguments = vec!["direct", "--seconds", "2", "--busy", busy, "--key", "7.0"];
+        arguments.extend(chains.split(' '));
+        let output = Command::new(env!("CARGO_BIN_EXE_astack-probe"))
+            .args(arguments)
+            .env(astack_testplug::KEY, "1")
+            .output()
+            .expect("astack-probe starts");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{output:?}");
+        println!("{said}");
+        assert!(said.contains("chain 7: astack-testplug "), "{said}");
+        assert!(
+            said.contains("1500 blocks of 128 frames, 1333 us each"),
+            "{said}"
+        );
+        assert!(
+            said.contains("there and back, all chains: half in "),
+            "{said}"
+        );
+        assert!(
+            said.contains("chain 7: ") && said.contains(" missed, "),
+            "{said}"
+        );
+    }
+    let said = failure(&["direct", plugin, "--key", "2.0"]);
+    assert!(said.contains("there is no chain 2"), "{said}");
+}

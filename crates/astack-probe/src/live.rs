@@ -59,15 +59,7 @@ pub fn run(args: &LiveArgs) -> Result<(), Box<dyn Error>> {
         None => noise(args.rate),
     };
     // All of them are read before the first plug-in is loaded.
-    let given: Vec<Vec<Plugin>> = args
-        .plugins
-        .split(|argument| argument == "+")
-        .map(|chain| chain.iter().map(|argument| crate::plugin(argument)))
-        .map(Iterator::collect::<Result<_, _>>)
-        .collect::<Result<_, _>>()?;
-    if given.iter().any(Vec::is_empty) {
-        return Err("there is a chain without plug-ins".into());
-    }
+    let given = chains(&args.plugins)?;
     let application = std::env::current_exe()?;
     let home = match &args.rack[..] {
         [] => Home::Here,
@@ -115,6 +107,19 @@ pub fn run(args: &LiveArgs) -> Result<(), Box<dyn Error>> {
         }
     });
     Ok(())
+}
+
+/// The plug-ins of each chain, from a list with a `+` between two.
+pub fn chains(arguments: &[String]) -> Result<Vec<Vec<Plugin>>, Box<dyn Error>> {
+    let given: Vec<Vec<Plugin>> = arguments
+        .split(|argument| argument == "+")
+        .map(|chain| chain.iter().map(|argument| crate::plugin(argument)))
+        .map(Iterator::collect::<Result<_, _>>)
+        .collect::<Result<_, _>>()?;
+    if given.iter().any(Vec::is_empty) {
+        return Err("there is a chain without plug-ins".into());
+    }
+    Ok(given)
 }
 
 fn open_windows(keepers: &[Keeper]) {
@@ -286,7 +291,7 @@ pub fn read(file: &Path, rate: u32, seconds: u32) -> Result<Sound, Box<dyn Error
 }
 
 /// Ten seconds of noise, the same every time.
-fn noise(rate: u32) -> Sound {
+pub fn noise(rate: u32) -> Sound {
     // Samples spread evenly up to a peak have that peak's level less 4.8 dB.
     let peak = 10.0_f64.powf(NOISE / 20.0) * 3.0_f64.sqrt();
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;

@@ -21,6 +21,9 @@ clap = { version = "4.5", features = ["derive"] }
 hound = "3.5"
 tempfile = "3"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Threading"] }
+
 [dev-dependencies]
 astack-testplug.workspace = true
 jpeg-decoder = { version = "0.3", default-features = false }

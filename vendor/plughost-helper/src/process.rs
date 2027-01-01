@@ -17,6 +17,7 @@ mod parameters;
 pub(crate) mod prepared;
 pub(crate) mod realtime;
 pub(crate) mod shared;
+pub(crate) mod source;
 
 use std::io;
 use std::mem::swap;

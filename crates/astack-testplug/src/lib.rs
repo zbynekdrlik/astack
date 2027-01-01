@@ -48,6 +48,10 @@ pub const LEARNED: (f64, f64) = (0.5, 1.0);
 /// window on Windows, 200 pixels wide: a slider for the gain.
 pub const WINDOW: &str = "ASTACK_TESTPLUG_WINDOW";
 
+/// With this variable in its environment, whatever it says, the plug-in has a
+/// second input beside the main one, and takes what comes there out of the sound.
+pub const KEY: &str = "ASTACK_TESTPLUG_KEY";
+
 /// The variable with the file in which the plug-in notes the number of its
 /// process whenever it says its settings.
 pub const SAID: &str = "ASTACK_TESTPLUG_SAID";

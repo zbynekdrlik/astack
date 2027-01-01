@@ -1,9 +1,10 @@
 //! The way of the sound to the plug-ins and back, wherever they are at home.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use astack_core::Choice;
 
+use crate::direct::{Keeps, Memory, Sound};
 use crate::gather::Single;
 use crate::here::Here;
 use crate::rack::Far;
@@ -79,6 +80,9 @@ pub(crate) struct Shared {
     /// How much stronger the sound comes out than it went in, in dB, as the bits
     /// of the number; none in silence.
     pub(crate) gain: AtomicU64,
+    /// For a chain within the block, whose sound is in another program: that one
+    /// reads and writes there what it would read and write here.
+    pub(crate) far: Option<Memory>,
 }
 
 impl Shared {
@@ -92,6 +96,41 @@ impl Shared {
             latency: AtomicUsize::new(latency),
             dry: AtomicU64::new(0),
             gain: AtomicU64::new(f64::NAN.to_bits()),
+            far: None,
+        }
+    }
+
+    /// Of a chain whose sound goes through `memory`.
+    pub(crate) fn with_memory(latency: usize, memory: Memory) -> Self {
+        (memory.keeps(Keeps::Latency)).store(latency as u64, Ordering::Relaxed);
+        Self {
+            far: Some(memory),
+            ..Self::new(latency)
+        }
+    }
+
+    /// Sets [`unsettled`](Self::unsettled).
+    pub(crate) fn unsettle(&self, is_unsettled: bool) {
+        self.unsettled.store(is_unsettled, Ordering::Release);
+        if let Some(memory) = &self.far {
+            (memory.keeps(Keeps::Unsettled)).store(is_unsettled.into(), Ordering::Release);
+        }
+    }
+
+    /// Sets [`on`](Self::on).
+    pub(crate) fn choose(&self, on: bool, at: u64) {
+        self.on.set(on, at);
+        if let Some(memory) = &self.far {
+            (memory.keeps(Keeps::Off)).store((!on).into(), Ordering::Relaxed);
+        }
+    }
+
+    /// Takes what the program with the sound says.
+    pub(crate) fn listen(&self) {
+        if let Some(memory) = &self.far {
+            let said = |word| memory.sound(word).load(Ordering::Relaxed);
+            self.dry.store(said(Sound::Dry), Ordering::Relaxed);
+            self.gain.store(said(Sound::Gain), Ordering::Relaxed);
         }
     }
 }

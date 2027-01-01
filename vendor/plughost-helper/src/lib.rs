@@ -33,6 +33,7 @@ use plughost_core::ipc::{
 use plughost_core::{Failure, FailureKind};
 
 use crate::errors::CONNECT;
+pub use process::source::{Done, Source, install};
 
 /// How often the main thread services OS events, including while requests keep arriving.
 const EVENT_INTERVAL: Duration = Duration::from_millis(10);

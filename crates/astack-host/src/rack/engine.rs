@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use astack_window::Window;
 
-use super::ring::{Ring, bytes};
+use super::ring::{Ring, bytes, memory_folder};
 use super::sound::{Counts, Far, Link, Links};
 use super::words::{Ask, Open, Running, Said, Tell, VARIABLE, greeting, receive, send};
 use crate::chain::{HostError, Plugin};
@@ -267,18 +267,11 @@ impl Rack {
     }
 }
 
-/// Makes the file for the sound: in the memory, where there is such a place. It
-/// is written as a whole: one that has no room would only be found out by the
+/// Makes the file for the sound. It is written as a whole: one that has no room would only be found out by the
 /// sound, which such a file would end the program of.
 fn file(quantum: usize) -> io::Result<tempfile::NamedTempFile> {
-    let folder = Path::new("/dev/shm");
     let mut names = tempfile::Builder::new();
-    names.prefix("astack-");
-    let mut file = if folder.is_dir() {
-        names.tempfile_in(folder)?
-    } else {
-        names.tempfile()?
-    };
+    let mut file = names.prefix("astack-").tempfile_in(memory_folder())?;
     let size = usize::try_from(bytes(quantum)).map_err(io::Error::other)?;
     file.write_all(&vec![0; size])?;
     Ok(file)

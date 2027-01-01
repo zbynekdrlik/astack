@@ -1,0 +1,417 @@
+//! Chains within the block with the test plug-in, in the three programs it takes:
+//! one that looks after the plug-ins (this test once more), the plug-ins' own
+//! process, and this one with the sound.
+//!
+//! How fast it goes is measured by `astack-probe direct`. Here a block may take as
+//! long as it needs, so that a busy computer changes nothing, except where a test
+//! is about one that is late.
+
+#![allow(clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use assert_no_alloc::{AllocDisabler, assert_no_alloc, violation_count};
+use astack_host::{Direct, DirectChain, Door, HostError, Keeper, Plugin, Room, SavedState};
+use astack_testplug::{CRASH, HANG, KEY, LONGER, SPOIL, Settings, stall};
+
+#[global_allocator]
+static ALLOCATOR: AllocDisabler = AllocDisabler;
+
+const RATE: u32 = 96_000;
+const FRAMES: usize = 128;
+/// For what comes at once, but not on a computer that has much else to do.
+const LONG: Duration = Duration::from_secs(20);
+/// Tells this test that it is the program that looks after the plug-ins.
+const KEEPER: &str = "ASTACK_HOST_KEEPER";
+
+fn helper() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_astack-home"))
+}
+
+fn plugin(folder: &Path, settings: Settings) -> Plugin {
+    Plugin {
+        file: astack_testplug::install(folder).expect("the test plug-in was built"),
+        state: Some(SavedState::new(settings.to_state())),
+    }
+}
+
+fn direct(key: Option<usize>) -> Direct {
+    Direct {
+        rate: RATE,
+        frames: FRAMES,
+        key,
+        room: Room::default(),
+        variables: key.map(|_| (KEY.into(), "1".into())).into_iter().collect(),
+    }
+}
+
+/// Of a gain and a delay.
+fn settings(gain: f64, delay: u32) -> Settings {
+    Settings {
+        gain,
+        delay,
+        ..Settings::default()
+    }
+}
+
+/// A chain that this program looks after too.
+struct Own {
+    chain: DirectChain,
+    keeper: Keeper,
+    door: Door,
+    _folder: tempfile::TempDir,
+}
+
+fn own(settings: Settings, key: Option<usize>) -> Own {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings)];
+    let (door, keeper) = Door::open(helper(), &plugins, &direct(key)).expect("it opens");
+    Own {
+        chain: DirectChain::enter(&door).expect("nobody is in it"),
+        keeper,
+        door,
+        _folder: folder,
+    }
+}
+
+/// One block there and back: `sample` in both channels, the right one negative.
+/// The sound thread's half of it takes no memory.
+fn block(chain: &mut DirectChain, sample: f64, key: f64, patience: Duration) -> Vec<f64> {
+    event(chain, sample, sample, key, patience)
+}
+
+/// The same, where the first sample is another one: what the plug-in does
+/// something at.
+fn event(
+    chain: &mut DirectChain,
+    first: f64,
+    sample: f64,
+    key: f64,
+    patience: Duration,
+) -> Vec<f64> {
+    let mut sound = [vec![sample; FRAMES], vec![-sample; FRAMES]];
+    (sound[0][0], sound[1][0]) = (first, -first);
+    let key = [vec![key; FRAMES], vec![-key; FRAMES]];
+    let mut heard = [vec![9.0; FRAMES], vec![9.0; FRAMES]];
+    assert_no_alloc(|| {
+        chain.hand([&sound[0], &sound[1]], [&key[0], &key[1]]);
+        let [left, right] = &mut heard;
+        chain.take([left, right], Instant::now() + patience);
+    });
+    assert_eq!(violation_count(), 0);
+    let [left, right] = heard;
+    let mirrored: Vec<f64> = right.iter().map(|sample| -sample).collect();
+    assert_eq!(left, mirrored);
+    left
+}
+
+/// Blocks of `sample` until `is_it` is what is heard of one.
+fn until(chain: &mut DirectChain, sample: f64, is_it: impl Fn(&[f64]) -> bool) -> Vec<f64> {
+    let start = Instant::now();
+    loop {
+        let heard = block(chain, sample, 0.0, Duration::from_millis(5));
+        if is_it(&heard) {
+            return heard;
+        }
+        assert!(start.elapsed() < LONG, "still heard: {:?}", &heard[..4]);
+    }
+}
+
+fn all(sample: f64) -> impl Fn(&[f64]) -> bool {
+    move |heard| heard.iter().all(|heard| *heard == sample)
+}
+
+#[test]
+fn a_block_comes_back_within_itself_and_only_the_plug_ins_delay_it() {
+    let mut own = own(settings(0.5, 200), None);
+    assert_eq!(own.chain.latency(), 200);
+    let sample = |number: usize| (number % 1000) as f64 / 1024.0;
+    let mut heard = Vec::new();
+    for begin in (0..40).map(|number| number * FRAMES) {
+        let sound: Vec<f64> = (begin..begin + FRAMES).map(sample).collect();
+        let mut out = [vec![9.0; FRAMES], vec![9.0; FRAMES]];
+        own.chain.hand([&sound, &sound], [&[], &[]]);
+        let [left, right] = &mut out;
+        own.chain.take([left, right], Instant::now() + LONG);
+        heard.extend_from_slice(&out[0]);
+    }
+    let expected = |frame: usize| {
+        frame
+            .checked_sub(200)
+            .map_or(0.0, |from| sample(from) / 2.0)
+    };
+    let expected: Vec<f64> = (0..heard.len()).map(expected).collect();
+    assert_eq!(heard, expected);
+}
+
+/// The plug-in takes the second input out of the first one.
+#[test]
+fn a_second_input_reaches_the_plug_in_that_is_to_have_it() {
+    let mut own = own(settings(0.5, 0), Some(0));
+    assert!(all(0.25)(&block(&mut own.chain, 0.75, 0.25, LONG)));
+    assert!(all(0.375)(&block(&mut own.chain, 0.75, 0.0, LONG)));
+}
+
+#[test]
+fn who_has_no_second_input_says_so() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    for slot in [0, 1] {
+        let direct = Direct {
+            key: Some(slot),
+            ..direct(None)
+        };
+        let opened = Door::open(helper(), &plugins, &direct);
+        let error = opened.map(|_| ()).expect_err("there is none");
+        assert!(matches!(error, HostError::NoKey { .. }), "{error}");
+    }
+}
+
+#[test]
+fn one_at_a_time_goes_through_a_door_and_the_next_one_goes_on() {
+    let mut own = own(settings(0.5, 0), None);
+    assert!(all(0.5)(&block(&mut own.chain, 1.0, 0.0, LONG)));
+    let second = DirectChain::enter(&own.door).map(|_| ());
+    assert!(matches!(second, Err(HostError::Door(_))), "{second:?}");
+    let door = own.door.clone();
+    drop(own.chain);
+    let mut next = DirectChain::enter(&door).expect("there is room again");
+    assert!(all(0.25)(&block(&mut next, 0.5, 0.0, LONG)));
+    drop(own.keeper);
+    assert!(DirectChain::enter(&door).is_err(), "the door goes with it");
+}
+
+/// What is late is not waited for, and the dry sound has the level it was given.
+#[test]
+fn what_comes_too_late_is_covered_at_the_level_that_was_asked_for() {
+    let mut own = own(settings(0.5, 0), None);
+    own.chain.stand_in_at(0.25);
+    assert!(all(0.5)(&block(&mut own.chain, 1.0, 0.0, LONG)));
+    let begun = Instant::now();
+    let patience = Duration::from_millis(20);
+    let heard = event(&mut own.chain, stall(400), 1.0, 0.0, patience);
+    let took = begun.elapsed();
+    assert!(took >= patience, "it waited for {took:?}");
+    assert!(took < Duration::from_millis(300), "it waited for {took:?}");
+    // By a fade, from 0.5 to a quarter of the sound.
+    assert!(heard[1] < 0.5);
+    assert!(heard[1..].windows(2).all(|pair| pair[0] > pair[1]));
+    assert_eq!(heard[FRAMES - 1], 0.25);
+    // While the plug-in stalls there is nothing else, and then it is back.
+    let dry = block(&mut own.chain, 1.0, 0.0, Duration::from_millis(1));
+    assert!(all(0.25)(&dry));
+    until(&mut own.chain, 1.0, all(0.5));
+    let status = until_told(&own.keeper, |status| status.missed >= 2 && status.late >= 1);
+    assert!(status.dry >= status.missed);
+}
+
+fn until_told(
+    keeper: &Keeper,
+    is_it: impl Fn(&astack_host::Status) -> bool,
+) -> astack_host::Status {
+    let start = Instant::now();
+    loop {
+        let status = keeper.status();
+        if is_it(&status) {
+            return status;
+        }
+        assert!(start.elapsed() < LONG, "{status:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn after_a_crash_a_hang_and_a_broken_sample_the_plug_in_comes_back() {
+    let mut own = own(settings(0.5, 0), None);
+    for broken in [CRASH, HANG, SPOIL] {
+        until(&mut own.chain, 1.0, all(0.5));
+        let before = own.keeper.status().process;
+        event(&mut own.chain, broken, 1.0, 0.0, Duration::from_millis(50));
+        // The dry sound, and none of the broken one.
+        until(&mut own.chain, 1.0, all(1.0));
+        until(&mut own.chain, 1.0, all(0.5));
+        let status = until_told(&own.keeper, |status| status.process != before);
+        assert!(status.process.is_some());
+    }
+}
+
+/// A plug-in that announces a longer delay is started from the beginning, and is
+/// not heard before its delay has filled.
+#[test]
+fn a_new_delay_is_followed() {
+    let mut own = own(settings(0.5, 480), None);
+    until(&mut own.chain, 1.0, all(0.5));
+    event(&mut own.chain, LONGER, 1.0, 0.0, LONG);
+    let start = Instant::now();
+    while own.chain.latency() != 960 {
+        let heard = block(&mut own.chain, 1.0, 0.0, LONG);
+        let most = heard.iter().fold(0.0_f64, |most, sample| most.max(*sample));
+        assert!(most <= LONGER, "{most}");
+        assert!(heard.iter().all(|sample| *sample >= 0.5), "no gap");
+        assert!(start.elapsed() < LONG);
+    }
+    for _ in 0..20 {
+        let heard = block(&mut own.chain, 1.0, 0.0, LONG);
+        assert!(heard.iter().all(|sample| *sample >= 0.5), "no gap");
+    }
+    until(&mut own.chain, 1.0, all(0.5));
+}
+
+#[test]
+fn switched_off_the_dry_sound_is_heard_as_it_is_and_settings_are_read_and_turned() {
+    let mut own = own(settings(0.5, 0), None);
+    own.chain.stand_in_at(0.0);
+    until(&mut own.chain, 1.0, all(0.5));
+    own.keeper.set_on(false, 0);
+    until(&mut own.chain, 1.0, all(1.0));
+    own.keeper.set_on(true, 0);
+    until(&mut own.chain, 1.0, all(0.5));
+    // It is a mean, so the time without them has to pass first.
+    let start = Instant::now();
+    while !(own.keeper.gain()).is_some_and(|gain| (gain + 6.02).abs() < 0.01) {
+        assert!(start.elapsed() < LONG, "{:?}", own.keeper.gain());
+        block(&mut own.chain, 1.0, 0.0, LONG);
+    }
+
+    let knobs = own.keeper.knobs(0).expect("it says them");
+    let knob = knobs.iter().find(|knob| knob.at == 0.5).expect("the gain");
+    own.keeper.turn(0, knob.id, 0.25).expect("it is turned");
+    until(&mut own.chain, 1.0, all(0.25));
+}
+
+/// A block no door is made for is not lost: it is the dry sound. Nobody has to
+/// take every block either, and one that was never handed over is silence.
+#[test]
+fn blocks_of_other_lengths_and_steps_left_out_do_no_harm() {
+    let mut own = own(settings(0.5, 0), None);
+    let mut through = |frames: usize| {
+        let sound = vec![1.0; frames];
+        let mut heard = [vec![9.0; frames], vec![9.0; frames]];
+        own.chain.hand([&sound, &sound], [&[], &[]]);
+        let [left, right] = &mut heard;
+        own.chain.take([left, right], Instant::now() + LONG);
+        heard[0].clone()
+    };
+    for frames in [1, 100, FRAMES] {
+        assert_eq!(through(frames), vec![0.5; frames]);
+    }
+    assert_eq!(through(3 * FRAMES).last(), Some(&1.0));
+    assert_eq!(through(FRAMES).last(), Some(&0.5));
+    assert!(through(0).is_empty());
+
+    let sound = [0.5; FRAMES];
+    own.chain.hand([&sound, &sound], [&[], &[]]);
+    let heard = block(&mut own.chain, 1.0, 0.0, LONG);
+    assert_eq!(heard, vec![0.5; FRAMES]);
+    let mut heard = [[9.0; FRAMES]; 2];
+    let [left, right] = &mut heard;
+    own.chain.take([left, right], Instant::now() + LONG);
+    assert_eq!(heard, [[0.0; FRAMES]; 2]);
+}
+
+/// The program that looks after a chain, in a process of its own.
+struct Program {
+    child: Child,
+    /// As long as this is open it goes on.
+    _stays: ChildStdin,
+    _says: BufReader<ChildStdout>,
+    door: Door,
+}
+
+impl Program {
+    /// Starts the test `name`, which this is called from, once more.
+    fn start(name: &str, file: &Path) -> Self {
+        let mut child = Command::new(std::env::current_exe().expect("this program"))
+            .args([name, "--exact", "--nocapture"])
+            .env(KEEPER, file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("it starts");
+        let mut says = BufReader::new(child.stdout.take().expect("it is a pipe"));
+        let door = loop {
+            let mut line = String::new();
+            assert_ne!(says.read_line(&mut line).expect("it says something"), 0);
+            if let Some((_, door)) = line.split_once("door: ") {
+                break serde_json::from_str(door).expect("a door");
+            }
+        };
+        Self {
+            _stays: child.stdin.take().expect("it is a pipe"),
+            _says: says,
+            child,
+            door,
+        }
+    }
+
+    /// What that program does, when this is it.
+    fn is_this() -> bool {
+        let Some(file) = std::env::var_os(KEEPER) else {
+            return false;
+        };
+        let state = Some(SavedState::new(settings(0.5, 0).to_state()));
+        let plugins = [Plugin {
+            file: file.into(),
+            state,
+        }];
+        let (door, keeper) = Door::open(helper(), &plugins, &direct(None)).expect("it opens");
+        let door = serde_json::to_string(&door).expect("it is text");
+        println!("door: {door}");
+        std::io::stdout().flush().expect("somebody listens");
+        let _ = std::io::stdin().read_line(&mut String::new());
+        drop(keeper);
+        true
+    }
+}
+
+/// Three chains, each of a program of its own, are handed their blocks first and
+/// taken then. When such a program is gone its chain goes on dry, and soon
+/// without waiting.
+#[test]
+fn chains_of_other_programs_compute_beside_each_other_and_end_alone() {
+    if Program::is_this() {
+        return;
+    }
+    let name = "chains_of_other_programs_compute_beside_each_other_and_end_alone";
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = astack_testplug::install(folder.path()).expect("the test plug-in was built");
+    let mut programs: Vec<Program> = (0..3).map(|_| Program::start(name, &file)).collect();
+    let enter = |program: &Program| DirectChain::enter(&program.door).expect("nobody is in it");
+    let mut chains: Vec<DirectChain> = programs.iter().map(enter).collect();
+
+    // Each of them stalls for so long, and all together for no more.
+    let mut sound = [1.0; FRAMES];
+    sound[0] = stall(300);
+    let begun = Instant::now();
+    for chain in &mut chains {
+        chain.hand([&sound, &[-1.0; FRAMES]], [&[], &[]]);
+    }
+    let mut heard = [[0.0; FRAMES]; 2];
+    for chain in &mut chains {
+        let [left, right] = &mut heard;
+        chain.take([left, right], begun + LONG);
+        assert_eq!(heard[1], [-0.5; FRAMES]);
+    }
+    let took = begun.elapsed();
+    assert!(
+        took < Duration::from_millis(800),
+        "one after the other: {took:?}"
+    );
+
+    programs[0].child.kill().expect("it is killed");
+    programs[0].child.wait().expect("it is gone");
+    until(&mut chains[0], 1.0, all(1.0));
+    // It takes some blocks without an answer until nobody waits any more.
+    for _ in 0..8 {
+        block(&mut chains[0], 1.0, 0.0, Duration::from_millis(5));
+    }
+    let begun = Instant::now();
+    for _ in 0..50 {
+        block(&mut chains[0], 1.0, 0.0, LONG);
+    }
+    assert!(begun.elapsed() < LONG, "nobody waits for the dead");
+    until(&mut chains[1], 1.0, all(0.5));
+}

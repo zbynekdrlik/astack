@@ -47,6 +47,10 @@ impl Transport {
     pub(crate) fn ring(&self) -> &Ring {
         &self.ring
     }
+
+    pub(super) fn input(&mut self) -> &mut AudioSamples {
+        &mut self.input
+    }
 }
 
 /// What a realtime command does to the worker.
@@ -129,6 +133,7 @@ fn work(
     responder: &Responder,
 ) -> bool {
     let mut processed = 0;
+    let mut source = super::source::Sourced::enter(pipeline);
     loop {
         let bell = control.bell_count();
         loop {
@@ -143,6 +148,9 @@ fn work(
                     {
                         generation = transport.ring.adopt();
                         processed = 0;
+                        if let Some(source) = &mut source {
+                            source.began();
+                        }
                     }
                     pipeline.apply(&mut command);
                     if !handed_back.send(command) {
@@ -164,6 +172,15 @@ fn work(
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return false,
             }
+        }
+        if let Some(source) = &mut source {
+            let audit = plughost_core::audit::processing();
+            let was_one = crate::events::with_pool(|| source.quantum(pipeline));
+            drop(audit);
+            if !was_one {
+                source.wait();
+            }
+            continue;
         }
         let submitted = pipeline
             .realtime

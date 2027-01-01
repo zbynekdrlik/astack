@@ -21,6 +21,7 @@ pub(crate) use engine::open;
 pub(crate) use program::run_if_rack;
 #[cfg(test)]
 pub(crate) use ring::ring;
+pub(crate) use ring::{PAGE, memory_folder};
 pub(crate) use sound::Far;
 #[cfg(test)]
 pub(crate) use sound::{Counts, Link};

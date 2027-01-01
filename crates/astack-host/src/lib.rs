@@ -3,7 +3,9 @@
 //! Each chain lives in a process of its own, so a plug-in that crashes takes
 //! only its chain with it. A [`Chain`] is asked and renders files. A
 //! [`LiveChain`] is what the mixer's sound runs through, with a [`Keeper`] that
-//! looks after its process; a [`SteadyChain`] is the same for a render.
+//! looks after its process; a [`SteadyChain`] is the same for a render. Where a
+//! chain may add no delay, a [`DirectChain`] gives each block back within its own
+//! time.
 //!
 //! The hosting itself is plughost's; none of its types leave this crate, so
 //! that it can be replaced (smixer#1).
@@ -17,6 +19,7 @@
 
 mod chain;
 mod cover;
+mod direct;
 mod events;
 mod gain;
 mod gather;
@@ -31,6 +34,7 @@ mod steady;
 mod way;
 
 pub use chain::{Chain, HostError, Knob, Parameter, Plugin, Rendered, Sound};
+pub use direct::{Direct, DirectChain, Door};
 pub use events::{Event, Failure, Status};
 pub use keeper::Keeper;
 pub use live::{Home, LiveChain, QUANTUM, Setting};
@@ -52,6 +56,10 @@ pub fn run_if_helper() -> Option<std::process::ExitCode> {
         && let Err(problem) = Room::from_variable(&room).and_then(|room| room.enter())
     {
         eprintln!("the plug-ins run where they were started: {problem}");
+    }
+    if let Err(problem) = direct::use_door() {
+        eprintln!("the plug-ins have no sound: {problem}");
+        return Some(std::process::ExitCode::FAILURE);
     }
     Some(plughost_helper::run())
 }

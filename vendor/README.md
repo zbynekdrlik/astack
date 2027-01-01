@@ -24,6 +24,20 @@ window on the computer's own screen. `astack-window` counts places as that windo
 does. `a_plug_in_and_its_window_know_nothing_of_a_scaled_screen` in `astack-host`
 notices when the change gets lost.
 
+A realtime worker takes its quanta from a program other than the one that looks
+after the plug-ins while a `Source` is installed (#33). So a program with an ASIO
+driver, which must start no process, has its sound go through plug-ins within the
+block. Everything else of a helper stays as it is, its commands, its priority and
+its answers:
+
+- `src/process/source.rs` is new: `Source`, `Done` and `install`, which
+  `src/lib.rs` gives out.
+- `src/process/realtime.rs`: where a source is installed, `work` asks that one
+  instead of the ring, a quantum at a time with the commands in between.
+
+The tests of a chain within the block (`astack-host`, `tests/direct.rs`) notice
+when it gets lost.
+
 ## plughost 0.6.2
 
 From crates.io, of the same commit, `crates/plughost`, under the same licences.

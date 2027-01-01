@@ -15,7 +15,7 @@ Shared Rust parts for sound: processing, plug-in hosting, running trained networ
 | `astack-rider` | Says which gain an engineer would give, who knows what is happening: a range for speech and one for music |
 | `astack-delay` | A delay line that goes by media time |
 | `astack-pan` | Pan by constant power; moves mixes made on REAPER's law over |
-| `astack-host` | Loads bought plug-ins (VST3) with their saved settings, each chain in a process of its own: one that crashes or hangs leaves the dry sound and is started again. On Linux also plug-ins for Windows, under Wine |
+| `astack-host` | Loads bought plug-ins (VST3) with their saved settings, each chain in a process of its own: one that crashes or hangs leaves the dry sound and is started again. On Linux also plug-ins for Windows, under Wine. Where no delay may be added, a chain gives each block back within its own time |
 | `astack-window` | Shows the window of a plug-in to somebody who sits elsewhere, and works it for them, on Windows and on X11 |
 | `astack-probe` | A tool: whether the real plug-ins of a computer load, keep up in real time and show their windows |
 | `astack-testplug` | A plug-in for tests that crashes, hangs and changes on demand |
@@ -23,7 +23,7 @@ Shared Rust parts for sound: processing, plug-in hosting, running trained networ
 Take a part by the tag of a release; the others do not come with it:
 
 ```toml
-astack-eq = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.17.0" }
+astack-eq = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.18.0" }
 ```
 
 Processing works in `f64`. What runs in the sound thread allocates nothing, locks nothing, waits for nothing and cannot panic. The sound of a released part does not change without [CHANGELOG.md](CHANGELOG.md) saying so.

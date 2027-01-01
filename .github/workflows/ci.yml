@@ -43,6 +43,9 @@ jobs:
         if: runner.os == 'Windows'
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - run: cargo test --locked --workspace --no-fail-fast
+      # Nothing else runs now. It is printed for whoever reads it (#33).
+      - name: How long chains within the block take
+        run: cargo test --locked -p astack-probe --test probe measured -- --nocapture
       - name: The parts that process sound compile for a page
         if: runner.os == 'Linux'
         run: cargo build --locked --workspace --exclude astack-host --exclude astack-window --exclude astack-testplug --exclude astack-probe --target wasm32-unknown-unknown
@@ -174,11 +177,7 @@ jobs:
           CARGO_INCREMENTAL: 1
         run: |
           set -euo pipefail
-          # 0.17.0 moves the hosting here as it is, 10,000 lines that smixer's own
-          # gate has been through. The exceptions go with the next version (#33).
-          git diff "origin/$GITHUB_BASE_REF...HEAD" -- '*.rs' ':!vendor' \
-            ':!crates/astack-host' ':!crates/astack-window' ':!crates/astack-testplug' ':!crates/astack-probe' \
-            > "$RUNNER_TEMP/pr.diff"
+          git diff "origin/$GITHUB_BASE_REF...HEAD" -- '*.rs' ':!vendor' > "$RUNNER_TEMP/pr.diff"
           if [ ! -s "$RUNNER_TEMP/pr.diff" ]; then
             echo "no Rust code changed"
             exit 0

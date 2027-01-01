@@ -1,0 +1,520 @@
+//! The memory that three programs share for one chain within the block: the one
+//! with the sound, the plug-ins' process, and the one that looks after it.
+//!
+//! Block `n` travels in lane `n % LANES`. The sound's program writes it there and
+//! then its number; the plug-ins' process writes what came of it into the same
+//! lane, and the number again. So each lane belongs to one of the two at a time.
+//! Every other word has one program that writes it, which its name here says.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write as _};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use memmap2::{MmapOptions, MmapRaw};
+use tempfile::TempPath;
+
+use super::Door;
+use super::bell::Bell;
+use crate::rack::{PAGE, memory_folder};
+
+/// The plug-ins may be so many blocks late before one of them is lost.
+pub(super) const LANES: u64 = 8;
+
+/// Words that different programs write do not share a line of the processors'
+/// memory, nor two that are fetched together.
+const APART: usize = 16;
+/// The words before the first lane.
+const HEAD: usize = 4 * APART;
+
+/// What the sound's program writes.
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(crate) enum Sound {
+    /// The number of the newest block.
+    Newest,
+    /// The last one it did not wait for any longer.
+    GivenUp,
+    /// Blocks heard without the plug-ins because they were not done in time.
+    Missed,
+    /// Blocks heard without them for whatever reason, although they were wanted.
+    Dry,
+    /// The gain of the chain in dB, as the bits of the number.
+    Gain,
+}
+
+/// What the plug-ins' process writes.
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(crate) enum Plugins {
+    /// Counts the processes: only the newest one writes here.
+    Process = APART,
+    /// The number of the last block that is done with.
+    Finished,
+    /// Blocks that the plug-ins worked on.
+    Done,
+    /// Those that were done only when nobody waited any more.
+    Late,
+    /// How long they worked, and the longest on one block, in ns.
+    Worked,
+    Longest,
+    /// Blocks that they refused, or gave back as what cannot be heard, and the
+    /// place of the plug-in that refused the last one, from 1; 0 is unknown.
+    Unusable,
+    RefusedBy,
+    /// A plug-in announced another delay.
+    Announced,
+}
+
+/// What the program writes that looks after the plug-ins.
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(crate) enum Keeps {
+    /// The plug-ins do not run, or start from the beginning just now: they get
+    /// no sound, and nobody waits for them.
+    Unsettled = 2 * APART,
+    /// The plug-ins are not wanted.
+    Off,
+    /// The way through them in frames, until they say it themselves.
+    Latency,
+}
+
+/// Where the bell is ([`Bell`]).
+const BELL: usize = 3 * APART;
+
+// The words of a lane.
+/// The number of the block that was handed over.
+const HANDED: usize = 0;
+const FRAMES: usize = 1;
+// A line of its own again: these come from the other side.
+const BACK: usize = 8;
+const DONE: usize = BACK;
+const IS_SOUND: usize = BACK + 1;
+const LATENCY: usize = BACK + 2;
+/// How many frames the plug-ins had before this block without a gap
+/// ([`ALWAYS`]: all there were).
+const SINCE: usize = BACK + 3;
+/// Where the sound begins: a word for each frame, first there, then the second
+/// input if there is one, then back.
+const SOUND: usize = 16;
+
+/// For [`Back::since`].
+pub(super) const ALWAYS: u64 = u64::MAX;
+
+/// What came of a block, apart from its sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Back {
+    /// There is sound of it.
+    pub(super) is_sound: bool,
+    /// The plug-ins' own delay in frames.
+    pub(super) latency: u64,
+    /// So many frames came to the plug-ins before this block without a gap.
+    /// What they have inside is of something else until this is as much as their
+    /// own delay.
+    pub(super) since: u64,
+}
+
+pub(crate) struct Memory {
+    map: MmapRaw,
+    frames: usize,
+    has_key: bool,
+    bell: Bell,
+    /// Keeps the file locked, for the one program with the sound.
+    file: File,
+    /// The file goes with this, in the program that made it. After the others
+    /// here, as it is open until then.
+    path: Option<TempPath>,
+}
+
+fn lane_words(frames: usize, has_key: bool) -> usize {
+    let words = SOUND + (2 + usize::from(has_key)) * frames;
+    // So that the next one begins on a line of its own.
+    words.next_multiple_of(APART)
+}
+
+fn bytes(frames: usize, has_key: bool) -> u64 {
+    8 * (HEAD + LANES as usize * lane_words(frames, has_key)) as u64
+}
+
+/// Opens the file as one that is only ever in the memory, as far as the system
+/// knows such files.
+fn options() -> OpenOptions {
+    let mut options = File::options();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.attributes(windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TEMPORARY.0);
+    }
+    options
+}
+
+/// A file that is not there yet, which goes with the path. It is written as a
+/// whole: one that has no room would only be found out by the sound, which such a
+/// file would end the program of.
+pub(super) fn create(frames: usize, has_key: bool) -> io::Result<TempPath> {
+    let mut made = tempfile::Builder::new()
+        .prefix("astack-door-")
+        .make_in(memory_folder(), |path| {
+            options().create_new(true).open(path)
+        })?;
+    let size = usize::try_from(bytes(frames, has_key)).map_err(io::Error::other)?;
+    made.write_all(&vec![0; size])?;
+    Ok(made.into_temp_path())
+}
+
+impl Memory {
+    pub(super) fn open(door: &Door) -> io::Result<Self> {
+        let (frames, has_key) = (door.frames, door.has_key);
+        let file = options().open(&door.file)?;
+        if file.metadata()?.len() != bytes(frames, has_key) {
+            return Err(io::Error::other("the file for the sound has another size"));
+        }
+        let map = MmapOptions::new().map_raw(&file)?;
+        let memory = Self {
+            map,
+            frames,
+            has_key,
+            bell: Bell::new(&door.file)?,
+            file,
+            path: None,
+        };
+        // The system gives the memory at the first use. That is now, and not
+        // when the sound comes.
+        for word in memory.words().iter().step_by(PAGE) {
+            word.fetch_add(0, Ordering::Relaxed);
+        }
+        Ok(memory)
+    }
+
+    /// Keeps the file until the end, and no longer.
+    pub(super) fn keep(mut self, path: TempPath) -> Self {
+        self.path = Some(path);
+        self
+    }
+
+    /// Makes this the one program with the sound. False when there is one.
+    pub(super) fn claim(&self) -> io::Result<bool> {
+        match self.file.try_lock() {
+            Ok(()) => Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    pub(super) fn frames(&self) -> usize {
+        self.frames
+    }
+
+    fn words(&self) -> &[AtomicU64] {
+        let (first, bytes) = (self.map.as_mut_ptr(), self.map.len());
+        // SAFETY: a mapping begins with a page, so its words are aligned, lives
+        // as long as `self` and may be written. Only this type touches the file,
+        // in every program and by these atomics alone (and the bell by one of
+        // half the size, in a word of its own); its name is known to nobody
+        // else, and nobody cuts it off.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::slice::from_raw_parts(first.cast::<AtomicU64>(), bytes / 8)
+        }
+    }
+
+    pub(crate) fn sound(&self, word: Sound) -> &AtomicU64 {
+        &self.words()[word as usize]
+    }
+
+    pub(crate) fn plugins(&self, word: Plugins) -> &AtomicU64 {
+        &self.words()[word as usize]
+    }
+
+    pub(crate) fn keeps(&self, word: Keeps) -> &AtomicU64 {
+        &self.words()[word as usize]
+    }
+
+    /// Wakes the plug-ins' process.
+    pub(super) fn ring(&self) {
+        self.bell.ring(&self.words()[BELL]);
+    }
+
+    /// How often it was rung so far.
+    pub(super) fn rings(&self) -> u64 {
+        self.words()[BELL].load(Ordering::Acquire)
+    }
+
+    /// Sleeps until it is rung, unless that was done since `rings`, and no longer
+    /// than `longest`.
+    pub(super) fn wait(&self, rings: u64, longest: Duration) {
+        self.bell.wait(&self.words()[BELL], rings, longest);
+    }
+
+    fn lane(&self, number: u64) -> &[AtomicU64] {
+        let words = lane_words(self.frames, self.has_key);
+        let from = HEAD + (number % LANES) as usize * words;
+        &self.words()[from..from + words]
+    }
+
+    /// Hands block `number` over, up to [`frames`](Self::frames) long; they are
+    /// counted from 1. False when the plug-ins are so far behind that there is
+    /// no room: then this one is lost to them.
+    pub(super) fn hand(&self, number: u64, sound: [&[f64]; 2], key: [&[f64]; 2]) -> bool {
+        let lane = self.lane(number);
+        let is_free = self.plugins(Plugins::Finished).load(Ordering::Acquire) + LANES >= number;
+        if is_free {
+            write(&lane[SOUND..SOUND + self.frames], sound);
+            if self.has_key {
+                write(&lane[SOUND + self.frames..SOUND + 2 * self.frames], key);
+            }
+            lane[FRAMES].store(sound[0].len() as u64, Ordering::Relaxed);
+            lane[HANDED].store(number, Ordering::Release);
+        }
+        self.sound(Sound::Newest).store(number, Ordering::Release);
+        is_free
+    }
+
+    /// The plug-ins' process takes block `number` and says how long it is.
+    /// Nothing when it was lost.
+    pub(super) fn coming(&self, number: u64, input: &mut [Vec<f32>]) -> Option<usize> {
+        let lane = self.lane(number);
+        if lane[HANDED].load(Ordering::Acquire) != number {
+            return None;
+        }
+        let frames = usize::try_from(lane[FRAMES].load(Ordering::Relaxed)).ok()?;
+        // They have the room, so this takes no memory.
+        let fits = |channel: &Vec<f32>| channel.capacity() >= frames;
+        if !(1..=self.frames).contains(&frames) || !input.iter().all(fits) {
+            return None;
+        }
+        input
+            .iter_mut()
+            .for_each(|channel| channel.resize(frames, 0.0));
+        for ([left, right], pair) in input.as_chunks_mut().0.iter_mut().zip(0..) {
+            let from = SOUND + pair * self.frames;
+            for ((word, left), right) in lane[from..from + frames].iter().zip(left).zip(right) {
+                [*left, *right] = frame(word);
+            }
+        }
+        Some(frames)
+    }
+
+    /// The plug-ins' process gives back what came of block `number`, in the
+    /// order of their numbers.
+    pub(super) fn give(&self, number: u64, back: Back, output: &[Vec<f32>]) {
+        let lane = self.lane(number);
+        if let ([left, right], true) = (output, back.is_sound) {
+            let words = &lane[self.back_at()..];
+            for ((word, left), right) in words.iter().zip(left).zip(right) {
+                word.store(bits([*left, *right]), Ordering::Relaxed);
+            }
+        }
+        lane[IS_SOUND].store(u64::from(back.is_sound), Ordering::Relaxed);
+        lane[LATENCY].store(back.latency, Ordering::Relaxed);
+        lane[SINCE].store(back.since, Ordering::Relaxed);
+        lane[DONE].store(number, Ordering::Release);
+        (self.plugins(Plugins::Finished)).store(number, Ordering::Release);
+    }
+
+    fn back_at(&self) -> usize {
+        SOUND + (1 + usize::from(self.has_key)) * self.frames
+    }
+
+    /// What came of block `number`, with its sound in `sound`; nothing while it
+    /// is not done.
+    pub(super) fn take(&self, number: u64, sound: [&mut [f32]; 2]) -> Option<Back> {
+        let lane = self.lane(number);
+        if lane[DONE].load(Ordering::Acquire) != number {
+            return None;
+        }
+        let back = Back {
+            is_sound: lane[IS_SOUND].load(Ordering::Relaxed) == 1,
+            latency: lane[LATENCY].load(Ordering::Relaxed),
+            since: lane[SINCE].load(Ordering::Relaxed),
+        };
+        if back.is_sound {
+            let [left, right] = sound;
+            let words = &lane[self.back_at()..];
+            for ((word, left), right) in words.iter().zip(left).zip(right) {
+                [*left, *right] = frame(word);
+            }
+        }
+        Some(back)
+    }
+}
+
+/// A frame is one word: left in its lower half, right in the upper one.
+fn bits([left, right]: [f32; 2]) -> u64 {
+    u64::from(left.to_bits()) | u64::from(right.to_bits()) << 32
+}
+
+fn frame(word: &AtomicU64) -> [f32; 2] {
+    let bits = word.load(Ordering::Relaxed);
+    [
+        f32::from_bits(bits as u32),
+        f32::from_bits((bits >> 32) as u32),
+    ]
+}
+
+fn write(words: &[AtomicU64], [left, right]: [&[f64]; 2]) {
+    for (word, (left, right)) in words.iter().zip(left.iter().zip(right)) {
+        word.store(bits([*left as f32, *right as f32]), Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAMES: usize = 4;
+
+    /// Two programs' views of one door.
+    fn both(has_key: bool) -> (TempPath, Memory, Memory) {
+        let path = create(FRAMES, has_key).expect("a file");
+        let door = Door {
+            file: path.to_path_buf(),
+            rate: 48_000,
+            frames: FRAMES,
+            has_key,
+        };
+        let open = || Memory::open(&door).expect("it is there");
+        (path, open(), open())
+    }
+
+    fn back(since: u64) -> Back {
+        Back {
+            is_sound: true,
+            latency: 7,
+            since,
+        }
+    }
+
+    fn room(channels: usize) -> Vec<Vec<f32>> {
+        // Not by cloning, which leaves the room behind.
+        (0..channels).map(|_| Vec::with_capacity(FRAMES)).collect()
+    }
+
+    #[test]
+    fn a_block_goes_there_with_its_key_and_comes_back() {
+        for has_key in [false, true] {
+            let (_path, sound, plugins) = both(has_key);
+            let block = [&[1.0, 2.0, 3.0][..], &[-1.0, -2.0, -3.0]];
+            let key = [&[0.1, 0.2, 0.3][..], &[0.4, 0.5, 0.6]];
+            assert!(sound.hand(1, block, key));
+            assert_eq!(sound.sound(Sound::Newest).load(Ordering::Relaxed), 1);
+
+            let mut input = room(if has_key { 4 } else { 2 });
+            assert_eq!(plugins.coming(1, &mut input), Some(3));
+            assert_eq!(input[0], [1.0, 2.0, 3.0]);
+            assert_eq!(input[1], [-1.0, -2.0, -3.0]);
+            if has_key {
+                assert_eq!(input[2], [0.1, 0.2, 0.3]);
+                assert_eq!(input[3], [0.4, 0.5, 0.6]);
+            }
+
+            let [mut left, mut right] = [[0.0; 3]; 2];
+            assert_eq!(sound.take(1, [&mut left, &mut right]), None, "not yet");
+            let output = [vec![4.0, 5.0, 6.0, 9.0], vec![7.0, 8.0, 9.0, 9.0]];
+            plugins.give(1, back(5), &output);
+            assert_eq!(sound.take(1, [&mut left, &mut right]), Some(back(5)));
+            assert_eq!([left, right], [[4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
+            // What was handed over is still as it was: each way has a place.
+            assert_eq!(plugins.coming(1, &mut input), Some(3));
+            assert_eq!(input[0], [1.0, 2.0, 3.0]);
+        }
+    }
+
+    #[test]
+    fn blocks_keep_apart_and_the_ninth_waits_for_the_first() {
+        let (_path, sound, plugins) = both(false);
+        let hand = |number: u64| {
+            let block = [number as f64; FRAMES];
+            sound.hand(number, [&block, &block], [&[], &[]])
+        };
+        for number in 1..=LANES {
+            assert!(hand(number), "{number}");
+        }
+        assert!(!hand(LANES + 1), "the plug-ins have not done the first one");
+        let mut input = room(2);
+        for number in 1..=LANES {
+            assert_eq!(plugins.coming(number, &mut input), Some(FRAMES));
+            assert_eq!(input[1], [number as f32; FRAMES]);
+        }
+        assert_eq!(plugins.coming(LANES + 1, &mut input), None, "it was lost");
+        plugins.give(1, back(0), &[vec![0.0; FRAMES], vec![0.0; FRAMES]]);
+        assert!(hand(LANES + 1));
+        assert!(!hand(LANES + 2));
+    }
+
+    #[test]
+    fn what_has_no_sound_leaves_what_is_heard_alone() {
+        let (_path, sound, plugins) = both(false);
+        let none = Back {
+            is_sound: false,
+            latency: 0,
+            since: 0,
+        };
+        plugins.give(1, none, &[vec![4.0; FRAMES], vec![4.0; FRAMES]]);
+        let [mut left, mut right] = [[1.0; FRAMES]; 2];
+        assert_eq!(sound.take(1, [&mut left, &mut right]), Some(none));
+        assert_eq!([left, right], [[1.0; FRAMES]; 2]);
+    }
+
+    /// Room that is too small would take memory in the sound thread.
+    #[test]
+    fn a_block_without_room_for_it_is_not_taken() {
+        let (_path, sound, plugins) = both(false);
+        let block = [0.5; FRAMES];
+        sound.hand(1, [&block, &block], [&[], &[]]);
+        let mut input = vec![Vec::with_capacity(FRAMES), Vec::new()];
+        assert_eq!(plugins.coming(1, &mut input), None);
+    }
+
+    #[test]
+    fn a_file_of_another_size_is_no_door() {
+        // Long enough that none of them is rounded up to another one's size.
+        const LONG: usize = 64;
+        let path = create(LONG, false).expect("a file");
+        let door = |frames, has_key| Door {
+            file: path.to_path_buf(),
+            rate: 48_000,
+            frames,
+            has_key,
+        };
+        assert!(Memory::open(&door(LONG, false)).is_ok());
+        assert!(Memory::open(&door(LONG, true)).is_err());
+        assert!(Memory::open(&door(10 * LONG, false)).is_err());
+    }
+
+    #[test]
+    fn one_program_has_the_sound_until_it_lets_go() {
+        let (_path, first, second) = both(false);
+        assert!(first.claim().expect("it is asked"));
+        assert!(!second.claim().expect("it is asked"));
+        drop(first);
+        assert!(second.claim().expect("it is asked"));
+    }
+
+    #[test]
+    fn a_ring_wakes_who_waits_and_is_not_missed() {
+        let (_path, sound, plugins) = both(false);
+        let long = Duration::from_secs(20);
+        let rings = plugins.rings();
+        let begun = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(30));
+                sound.ring();
+            });
+            while plugins.rings() == rings {
+                plugins.wait(rings, long);
+            }
+        });
+        assert_eq!(plugins.rings(), rings + 1);
+        plugins.wait(rings, long);
+        assert!(begun.elapsed() < long / 2, "it was rung before");
+        // Nobody rings: it ends by itself, and sleeps until then.
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < Duration::from_millis(20) {
+            plugins.wait(rings + 1, Duration::from_millis(20));
+        }
+        assert!(begun.elapsed() < long / 2);
+    }
+}
