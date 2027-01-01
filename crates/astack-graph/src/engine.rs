@@ -170,22 +170,23 @@ impl Engine {
         for listener in &mut self.listeners {
             listener.begin(frames);
         }
-        for nth in 0..self.steps.len() {
+        let steps = std::mem::take(&mut self.steps);
+        for step in &steps {
             // What it gives back says only whether there was such a strip.
-            let _ = match self.steps.get(nth).copied() {
-                None => None,
-                Some(Step::Begin(strip)) => self.begin(strip, start, frames),
-                Some(Step::Device(strip, nth) | Step::Hand(strip, nth)) => {
+            let _ = match *step {
+                Step::Begin(strip) => self.begin(strip, start, frames),
+                Step::Device(strip, nth) | Step::Hand(strip, nth) => {
                     self.steer((strip, nth), start, frames);
                     self.run((strip, nth), start, frames)
                 }
-                Some(Step::Take(strip, nth, wave)) => {
+                Step::Take(strip, nth, wave) => {
                     let until = until.get(wave).or(until.last()).copied();
                     self.take((strip, nth), until, frames)
                 }
-                Some(Step::End(strip)) => self.end(strip, frames),
+                Step::End(strip) => self.end(strip, frames),
             };
         }
+        self.steps = steps;
         self.give(start, frames);
         self.shared.blocks.fetch_add(1, Relaxed);
     }
