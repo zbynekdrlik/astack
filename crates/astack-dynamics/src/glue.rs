@@ -335,12 +335,13 @@ impl Insert for Glue {
                 self.threshold = gain(self.threshold_db.tick());
             }
             let (after, clips, most) = (self.after.tick(), self.clips.tick(), self.most);
+            let mixed = |without: f64, with: f64| without + (with - without) * clips;
             // What comes out for `x` behind the compression, and how much that
             // grows with what comes in there.
             let out = |x: f64| {
                 let x = x * after;
                 let (clipped, grows) = clip(x, most);
-                (x + (clipped - x) * clips, 1.0 + (grows - 1.0) * clips)
+                (mixed(x, clipped), mixed(1.0, grows))
             };
             let whole = [sane(*l), sane(*r)];
             let lowers = self.circuit.next(whole, self.threshold, &self.speeds, |x| {
@@ -425,6 +426,21 @@ mod tests {
             let (mean, most) = rounds(attack, level, clips_after);
             assert!(mean < 1.005 * wanted, "{mean} for {attack:?} at {level}");
             assert!(most <= longest, "{most} for {attack:?} at {level}");
+        }
+    }
+
+    /// How much it says that it grows is how much it does.
+    #[test]
+    fn the_clip_knows_its_slope() {
+        for k in -130..130 {
+            let (x, step) = (f64::from(k) * 0.01 + 0.003, 1e-6);
+            let (_, grows) = clip(x, 0.94);
+            let grew = clip(x + step, 0.94).0 - clip(x - step, 0.94).0;
+            let wanted = grew / (2.0 * step);
+            assert!(
+                (grows - wanted).abs() < 1e-4,
+                "{grows}, not {wanted} at {x}"
+            );
         }
     }
 }
