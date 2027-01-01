@@ -213,12 +213,12 @@ fn create_in(folder: &Path, size: u64) -> io::Result<Made> {
         })?
         .into_parts();
     let door = door_of(&guard).ok_or_else(|| io::Error::other("its name"))?;
-    let mut file = options().create_new(true).open(&door)?;
     let made = Made {
         door,
         guard: guard.keep()?,
         lock,
     };
+    let mut file = options().create_new(true).open(&made.door)?;
     file.write_all(&vec![0; usize::try_from(size).map_err(io::Error::other)?])?;
     Ok(made)
 }

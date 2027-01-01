@@ -38,14 +38,14 @@ impl Event {
                 (status.process, status.latency) = (Some(process), latency);
             }
             Self::Back { process } => status.process = Some(process),
-            // The process of one that is too slow stays.
-            Self::Missed { .. }
-            | Self::Failed {
+            // Its process stays.
+            Self::Failed {
                 how: Failure::TooSlow,
                 ..
-            } => {}
-            Self::Failed { .. } => status.process = None,
+            } => status.resting = true,
+            Self::Failed { .. } => (status.process, status.resting) = (None, false),
             Self::LatencyChanged { frames } => status.latency = frames,
+            Self::Missed { .. } => {}
         }
     }
 }

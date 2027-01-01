@@ -5,7 +5,7 @@ Each release says here whether the sound of a part changed and what an applicati
 ## 0.22.1
 
 - A program that is killed left the file of each of its doors behind, in `/dev/shm` and so in memory, or in the folder for temporary files on Windows. The next `Door::open` of any program of the same user clears them away (#44). Files that 0.22.0 or older left are not touched: they are gone from `/dev/shm` when the computer starts again, and on Windows they can be deleted by hand (`astack-door-…` in the folder for temporary files).
-- `Keeper::status` has the process as soon as `Keeper::events` tells of it, and has none as soon as a failure is told (#48). It came up to a moment later.
+- `Keeper::status` has the process as soon as `Keeper::events` tells of it, and has none as soon as a failure is told that ends it (#48). It came up to a moment later.
 - The process that looks into the file of a plug-in runs in the chain's `Room` too (#48). Since 0.21.0 it may run beside the sound, each time a plug-in that cannot be loaded is tried again.
 
 What to do: nothing.
