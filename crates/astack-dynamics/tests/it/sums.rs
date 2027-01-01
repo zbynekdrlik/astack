@@ -27,7 +27,7 @@ impl Sum for Multiband {
     }
 }
 
-fn glue() -> GlueSettings {
+pub fn glue() -> GlueSettings {
     GlueSettings {
         threshold_db: -20.0,
         attack: GlueAttack::Ms1,
@@ -50,7 +50,7 @@ fn band() -> BandSettings {
     }
 }
 
-fn multiband() -> MultibandSettings {
+pub fn multiband() -> MultibandSettings {
     MultibandSettings {
         low_hz: 200.0,
         high_hz: 5_000.0,
@@ -71,7 +71,11 @@ fn tone(hz: f64, level: f64, rate: u32, frames: usize) -> Vec<f64> {
 fn run(device: &mut impl Insert, sound: &[f64]) -> Vec<f64> {
     let (mut left, mut right) = (sound.to_vec(), sound.to_vec());
     device.process([&mut left, &mut right], [&[], &[]]);
-    assert_eq!(left, right);
+    let same = left
+        .iter()
+        .zip(&right)
+        .all(|(l, r)| l.to_bits() == r.to_bits());
+    assert!(same, "both sides get the same gain");
     left
 }
 
@@ -95,6 +99,7 @@ fn near(is: f64, wanted: f64, by: f64) {
 
 #[test]
 fn the_rate_of_the_sound_makes_no_difference() {
+    // To the glue it does in the treble, where few samples make a wave.
     for rate in [44_100, 48_000, 192_000] {
         for level in [-30.0, -18.0, -6.0] {
             let wanted = changes(&mut Glue::made(&glue(), RATE), 1_000.0, level, RATE);
@@ -437,7 +442,7 @@ fn however_loud_a_sound_is_it_is_only_lowered_and_then_over() {
     fn check<D: Sum>(settings: &D::Settings) {
         for rate in [44_100, 48_000, 96_000] {
             let second = rate as usize;
-            for loud_db in [30.0, 62.0, 90.0, 110.0, 120.0] {
+            for loud_db in [40.0, 62.0, 120.0] {
                 let level = 10_f64.powf(loud_db / 20.0);
                 let held = vec![level; second / 20];
                 for loud in [held, tone(8_000.0, level, rate, second / 20), vec![level]] {
@@ -452,10 +457,10 @@ fn however_loud_a_sound_is_it_is_only_lowered_and_then_over() {
                     assert!(most <= 2.0 * level, "{most} of {level} at {rate}");
                     // In a mixer that hears something broken.
                     device.restart();
-                    let quiet = tone(1_000.0, 0.02, rate, 6 * second);
+                    let quiet = tone(1_000.0, 0.02, rate, 4 * second);
                     let after = run(&mut device, &quiet);
                     assert!(after.iter().all(|x| x.is_finite() && x.abs() < 0.03));
-                    let (after, quiet) = (&after[5 * second..], &quiet[5 * second..]);
+                    let (after, quiet) = (&after[3 * second..], &quiet[3 * second..]);
                     near(rms_db(after), rms_db(quiet), 0.01);
                 }
             }

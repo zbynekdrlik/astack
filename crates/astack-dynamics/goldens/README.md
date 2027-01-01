@@ -10,4 +10,4 @@ Computed by smixer's `sx-dsp` of the tag v0.11.0 on 26.12.2026, when its devices
 
 `live.json`: one frame in `every` out of renders of Ableton Live 12 of 1.1.2027 at 96 kHz (#35): its Glue Compressor as it opens (threshold -20 dB, 4:1, 1 ms, 0.6 s), and its Multiband Dynamics with the preset OTT. The tones that went in are made by the test. Over all that was rendered, and in stretches of 20 ms, `Glue` is at most 0.05 dB from Live there, and 0.13 dB with the automatic release, 30 ms and the soft clip; `Multiband` at most 0.06 dB, and 0.09 dB with no compression at all, where Live rounds its lowest filters. A tenth of a dB is what the test allows.
 
-`sum.json`: `Glue` and `Multiband` with other settings, which change on the way. Computed on 1.1.2027 by a second implementation in Python with the same measured numbers; the noise that goes in is that of `dynamics.json`.
+`sum.json`: `Glue` and `Multiband` with other settings, which change on the way. Computed on 1.1.2027 by a second implementation in Python with the same measured numbers, which looks for the charge of `Glue` by halving and not in steps as the crate; the noise that goes in is that of `dynamics.json`.

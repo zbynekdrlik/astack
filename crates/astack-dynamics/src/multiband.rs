@@ -16,7 +16,7 @@ use astack_core::setting::{check, gain};
 use astack_core::{Adjust, Insert, SettingError};
 use serde::{Deserialize, Serialize};
 
-use crate::dynamics::{Share, flush, glide};
+use crate::dynamics::{Share, flush, glide, sane};
 use crate::half_band::HalfBand;
 
 /// How wide the bend at each threshold is, in dB.
@@ -260,6 +260,10 @@ impl Band {
 }
 
 /// A compressor with three bands; one gain for both sides in each.
+///
+/// The crossovers turn the phase of what goes through them. So while it is
+/// switched on or off, for the 10 ms in which both are heard, the sound is up
+/// to 12 dB softer near them.
 pub struct Multiband {
     lower: Split,
     upper: Split,
@@ -346,10 +350,8 @@ impl Insert for Multiband {
                 band.tick();
             }
             let after = self.after.tick();
-            // A broken sample would never leave the filters.
-            let [a, b] = [*l, *r].map(|x| if x.is_finite() { x } else { 0.0 });
             let [way_l, way_r] = &mut self.ways;
-            let ([l_1, l_2], [r_1, r_2]) = (way_l.up(a), way_r.up(b));
+            let ([l_1, l_2], [r_1, r_2]) = (way_l.up(sane(*l)), way_r.up(sane(*r)));
             let ([l_1, r_1], lowest_1) = self.inside([l_1, r_1]);
             let ([l_2, r_2], lowest_2) = self.inside([l_2, r_2]);
             let part = self.share.part(lowest_1.min(lowest_2));

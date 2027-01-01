@@ -27,6 +27,16 @@ pub(crate) fn flush(x: f64) -> f64 {
     if x.abs() < 1e-30 { 0.0 } else { x }
 }
 
+/// A sample as a level is taken of it. A broken one is none, it would never be
+/// forgotten; and none is louder than +180 dB, whose squares are numbers still.
+pub(crate) fn sane(x: f64) -> f64 {
+    if x.is_finite() {
+        x.clamp(-1e9, 1e9)
+    } else {
+        0.0
+    }
+}
+
 /// Whether a device works: switched on or off it glides from one to the other,
 /// and remembers the most it lowered the sound.
 pub(crate) struct Share {

@@ -6,7 +6,9 @@
 //! attack is the faster the further a sound is over the threshold, and the
 //! automatic release, two capacitors in a row, gives a short peak back soon and
 //! a loud passage slowly. The numbers were measured on renders of Live 12 at
-//! 96 kHz; `goldens/README.md` says how near it is.
+//! 96 kHz; `goldens/README.md` says how near it is. At 48 kHz few samples make
+//! a wave of the treble, and a level that is taken of them misses its peaks: a
+//! tone of 8 kHz comes out up to 0.6 dB off, one of 1 kHz as at 96 kHz.
 //!
 //! What was not measured cannot be set: the ratio is 4 to 1, and there are two
 //! attacks and two releases.
@@ -18,7 +20,7 @@ use astack_core::setting::{check, gain};
 use astack_core::{Adjust, Insert, SettingError};
 use serde::{Deserialize, Serialize};
 
-use crate::dynamics::{Share, flush, glide};
+use crate::dynamics::{Share, flush, glide, sane};
 
 /// How many dB the rectifier pulls for each threshold of level.
 const PULL: f64 = 16.6987;
@@ -38,9 +40,12 @@ const LOW_PASS_HZ: f64 = 14_175.0;
 /// begins. It ends as far over it.
 const MOST_DB: f64 = -0.5;
 const BEND: f64 = 0.15;
-/// How often the circuit is solved for a frame, and the diode in each.
-const ROUNDS: usize = 2;
+/// How often the circuit is solved for a frame at most, and the diode in each.
+/// Three are enough for music; the others are for a sound far over full scale.
+const ROUNDS: usize = 40;
 const DIODE_ROUNDS: usize = 6;
+/// It is solved when the charge moves the gain by less than so many dB.
+const NEAR_DB: f64 = 1e-7;
 /// A decibel as the power of e that a gain is.
 const DB: f64 = LN_10 / 20.0;
 
@@ -131,6 +136,8 @@ struct Circuit {
     cells: [Cell; 2],
     /// The current through the diode of the louder side.
     current: f64,
+    /// What charged the capacitors in the last frame.
+    charge: f64,
     /// How many dB the sound is lowered by.
     lowers: f64,
 }
@@ -155,23 +162,30 @@ impl Circuit {
             under: [0.0; 2],
             cells: [Cell::default(); 2],
             current: 0.0,
+            charge: 0.0,
             lowers: 0.0,
         }
     }
 
     /// The current into capacitors that hold `held` dB, when the two sides pull
-    /// with `pulls`.
-    fn charge(&mut self, [a, b]: [f64; 2], held: f64, attack_ms: f64) -> f64 {
+    /// with `pulls`, and how much it grows with each dB they pull more.
+    fn charge(&mut self, [a, b]: [f64; 2], held: f64, attack_ms: f64) -> (f64, f64) {
         let over = a.max(b) - held;
         self.current = through_a_diode(self.current, over, attack_ms + SIDE_MS);
         // When the quieter side pulls too, each diode has half of it.
         let drop = DIODE * (self.current / 2.0 / LEAK).ln_1p();
         let both = f64::midpoint(a, b) - held - drop;
-        self.current.max(both / (attack_ms + SIDE_MS / 2.0))
+        let charge = self.current.max(both / (attack_ms + SIDE_MS / 2.0));
+        (charge, 1.0 / (attack_ms + SIDE_MS / 2.0))
     }
 
     /// The gain for the next frame `sound`. `heard` is what the level is taken
     /// of, when so much comes out of the compression.
+    ///
+    /// The more charges the capacitors, the less comes out and the less charges
+    /// them. So one charge fits itself. It is looked for from where it was, in
+    /// steps that are never too long upwards: too much charge would come back as
+    /// a gain over one.
     fn next(
         &mut self,
         sound: [f64; 2],
@@ -180,33 +194,51 @@ impl Circuit {
         heard: impl Fn(f64) -> f64,
     ) -> f64 {
         let held: f64 = self.cells.iter().map(|cell| cell.holds).sum();
-        let (mut lowers, mut cells, mut over) = (self.lowers, self.cells, self.under);
+        let (half, p) = (self.frame_ms / 2.0, self.low_pass);
+        // What the capacitors hold and the sound is lowered by without a charge,
+        // and how much more of both there is for each of it.
+        let empty = |ms: f64| 1.0 + half / ms;
+        let each = || self.cells.into_iter().zip(speeds.cells);
+        let least: f64 = each()
+            .map(|(cell, (ms, _))| (cell.holds + half * cell.flow) / empty(ms))
+            .sum();
+        let more: f64 = each()
+            .map(|(_, (ms, takes))| half * takes / empty(ms))
+            .sum();
+        let least_lowers = (self.lowers * (1.0 - p) + p * (held + least)) / (1.0 + p);
+        let more_lowers = more * p / (1.0 + p);
+
+        let mut charge = self.charge;
+        let mut over = self.under;
         for _ in 0..ROUNDS {
-            let gain = (-lowers * DB).exp();
+            let gain = (-(least_lowers + charge * more_lowers) * DB).exp();
+            let mut steepest = 0.0_f64;
             for ((over, under), x) in over.iter_mut().zip(self.under).zip(sound) {
-                *over = (heard(x * gain) - under) / (1.0 + self.high_pass);
+                let level = x * gain;
+                *over = (heard(level) - under) / (1.0 + self.high_pass);
+                steepest = steepest.max(level.abs());
             }
             let pulls = over.map(|x| PULL * (x.abs() / threshold - ONSET));
-            let holds = cells.iter().map(|cell| cell.holds).sum();
-            let charge = self.charge(pulls, holds, speeds.attack_ms);
-            let each = cells.iter_mut().zip(self.cells).zip(speeds.cells);
-            for ((cell, before), (ms, takes)) in each {
-                let flow = charge * takes - cell.holds / ms;
-                let holds = before.holds + self.frame_ms / 2.0 * (before.flow + flow);
-                *cell = Cell { holds, flow };
+            let (fits, grows) = self.charge(pulls, least + charge * more, speeds.attack_ms);
+            let falls = more + PULL / threshold * steepest * DB * more_lowers;
+            let step = (fits - charge) / (1.0 + grows * falls);
+            charge = (charge + step).max(0.0);
+            if step.abs() * more < NEAR_DB {
+                break;
             }
-            let now: f64 = cells.iter().map(|cell| cell.holds).sum();
-            let p = self.low_pass;
-            lowers = (self.lowers * (1.0 - p) + p * (held + now)) / (1.0 + p);
         }
         for (under, over) in self.under.iter_mut().zip(over) {
             *under = flush(*under + 2.0 * self.high_pass * over);
         }
-        self.cells = cells.map(|cell| Cell {
-            holds: flush(cell.holds),
-            flow: flush(cell.flow),
-        });
-        self.lowers = flush(lowers);
+        for (cell, (ms, takes)) in self.cells.iter_mut().zip(speeds.cells) {
+            let holds = (cell.holds + half * (cell.flow + charge * takes)) / empty(ms);
+            *cell = Cell {
+                holds: flush(holds),
+                flow: flush(charge * takes - holds / ms),
+            };
+        }
+        self.charge = charge;
+        self.lowers = flush(least_lowers + charge * more_lowers);
         (-self.lowers * DB).exp()
     }
 }
@@ -292,8 +324,7 @@ impl Insert for Glue {
                 let x = x * after;
                 x + (clip(x, most) - x) * clips
             };
-            // A broken sample is no level: it would never be forgotten.
-            let whole = [*l, *r].map(|x| if x.is_finite() { x } else { 0.0 });
+            let whole = [sane(*l), sane(*r)];
             let lowers = self
                 .circuit
                 .next(whole, self.threshold, &self.speeds, |x| out(x) / after);
