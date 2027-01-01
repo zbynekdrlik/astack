@@ -429,6 +429,12 @@ impl Keeper {
         Ok(())
     }
 
+    /// What is held now.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> Vec<(usize, Which, f64)> {
+        lock(&self.start).held.values()
+    }
+
     /// The settings of each plug-in, by number and title.
     pub(crate) fn settings(&self) -> Vec<Settings> {
         lock(&self.start).held.settings()

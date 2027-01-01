@@ -214,23 +214,25 @@ impl Held {
         self.next().is_some()
     }
 
-    fn next(&self) -> Option<(usize, u64, Which, f64, u64)> {
+    fn next(&self) -> Option<(usize, Option<u64>, Which, f64, u64)> {
         let all = self.lock();
-        let mut new = all.values.iter().filter(|value| !value.is_given);
-        new.find_map(|value| {
-            Some((
-                value.slot,
-                value.id?,
-                value.which.clone(),
-                value.at,
-                value.nth,
-            ))
-        })
+        let value = all.values.iter().find(|value| !value.is_given)?;
+        Some((
+            value.slot,
+            value.id,
+            value.which.clone(),
+            value.at,
+            value.nth,
+        ))
     }
 
     /// Hands on by `give` what the plug-ins lack, in the order in which it was
-    /// set. Nobody who sets something waits for that.
-    pub(crate) fn give(&self, mut give: impl FnMut(usize, u64, &Which, f64) -> Given) -> Vec<Lost> {
+    /// set. Nobody who sets something waits for that. The number is missing when
+    /// nobody could ask the plug-in for its settings.
+    pub(crate) fn give(
+        &self,
+        mut give: impl FnMut(usize, Option<u64>, &Which, f64) -> Given,
+    ) -> Vec<Lost> {
         let mut lost = Vec::new();
         while let Some((slot, id, which, at, nth)) = self.next() {
             let given = give(slot, id, &which, at);
@@ -279,7 +281,7 @@ mod tests {
         let mut given = Vec::new();
         let lost = held.give(|slot, id, _, at| {
             assert_eq!(slot, 0);
-            given.push((id, at));
+            given.push((id.expect("it is known"), at));
             Given::Yes
         });
         assert_eq!(lost, []);
@@ -330,7 +332,10 @@ mod tests {
         held.set(0, "Muted".into(), 1.0).unwrap();
         held.set(0, "Mute".into(), 1.0).unwrap();
         held.set(0, 10.into(), 0.25).unwrap();
-        assert!(!held.has_more());
+        let _ = held.give(|_, id, _, _| {
+            assert_eq!(id, None);
+            Given::Later
+        });
         let lost = Lost {
             slot: 0,
             which: "Mute".into(),
@@ -390,7 +395,7 @@ mod tests {
         assert_eq!((lost, asked), (vec![], 1));
         let lost = held.give(|_, id, _, _| {
             // Somebody sets the other one meanwhile.
-            if id == 10 {
+            if id == Some(10) {
                 held.set(0, "Muted".into(), 0.5).unwrap();
                 return Given::Never("nobody may".into());
             }

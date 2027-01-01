@@ -17,7 +17,7 @@ use super::sound::{Counts, Far, Link, Links};
 use super::words::{Ask, Open, Running, Said, Tell, VARIABLE, greeting, receive, send};
 use crate::chain::{HostError, Plugin};
 use crate::events::{Event, Failure, Status};
-use crate::held::{Given, Held};
+use crate::held::{Given, Held, Which};
 use crate::keeper::{Command, Keeper, MEASURE, Opened, Start, Tells, WATCH, lock};
 use crate::live::Setting;
 use crate::retries::Retries;
@@ -613,9 +613,16 @@ impl Watch {
                 self.news.is_back = true;
                 self.retries.started(Instant::now());
                 let before = self.shared.latency.swap(running.latency, Ordering::Release);
-                // What they do not have the rack tells. The rest it gets once
-                // more, as some may have been set since.
-                let _ = self.news.held.begin(running.settings);
+                // It gets everything once more, as some may have been set since.
+                let mut lost = self.news.held.begin(running.settings);
+                // Of those that it had it tells that itself.
+                lost.retain(|lost| {
+                    let is_it = |(slot, which, _): &(usize, Which, f64)| {
+                        (*slot, which) == (lost.slot, &lost.which)
+                    };
+                    !self.wanted.held.iter().any(is_it)
+                });
+                self.news.tells.lost(&self.names, lost);
                 self.counts.unanswered.store(0, Ordering::Relaxed);
                 // In this order: nobody goes the new way with the old delay.
                 self.links.hand_over(link);
@@ -796,6 +803,83 @@ mod tests {
             assert_eq!(how, Failure::Hung);
             assert_eq!(reason, "its rack gave no sound back for 10 s");
             assert_eq!(until(|| keeper.status().process), 7);
+        });
+    }
+
+    /// The setting of the next [`Event::NotSet`].
+    fn not_set(keeper: &Keeper) -> String {
+        until(|| {
+            keeper.events().find_map(|event| match event {
+                Event::NotSet { setting, .. } => Some(setting),
+                _ => None,
+            })
+        })
+    }
+
+    /// Its plug-ins ended before it could ask them for their settings, and came
+    /// back since.
+    #[test]
+    fn a_rack_that_did_not_know_the_settings_is_told_what_is_set() {
+        fn rack(mut engine: TcpStream, _: Open) {
+            opened(&mut engine);
+            send(&mut engine, &Tell::Status(Status::default())).unwrap();
+            while let Ok(ask) = receive(&mut engine) {
+                let Ask::Set(slot, which, _) = ask else {
+                    continue;
+                };
+                send(&mut engine, &Tell::Answer(Ok(Said::Done))).unwrap();
+                let told = Event::NotSet {
+                    slot,
+                    plugin: None,
+                    setting: which.to_string(),
+                    reason: "it came".into(),
+                };
+                send(&mut engine, &Tell::Event(told)).unwrap();
+            }
+        }
+        let name = "a_rack_that_did_not_know_the_settings_is_told_what_is_set";
+        with_rack(name, rack, |folder, command| {
+            let (_far, keeper) = open_with(folder, command);
+            keeper.set(0, "Gain", 0.5).unwrap();
+            assert_eq!(not_set(&keeper), "Gain");
+            // It is refused, so the next one does not get it.
+            assert_eq!(keeper.held(), []);
+        });
+    }
+
+    /// The next one has another version of the plug-in, and it was set while that
+    /// one was loading.
+    #[test]
+    fn what_the_next_rack_does_not_have_is_told() {
+        fn rack(mut engine: TcpStream, open: Open) {
+            let folder = open.plugins[0].file.parent().unwrap().to_path_buf();
+            let is_second = folder.join("first").exists();
+            let settings = if is_second {
+                std::fs::write(folder.join("second"), "").unwrap();
+                until(|| folder.join("set").exists().then_some(()));
+                vec![("one".into(), Vec::new())]
+            } else {
+                std::fs::write(folder.join("first"), "").unwrap();
+                vec![("one".into(), vec![(7, "Gain".into())])]
+            };
+            let running = Running {
+                names: vec!["one".into()],
+                settings,
+                latency: 5000,
+            };
+            send(&mut engine, &Tell::Opened(Ok(running))).unwrap();
+            send(&mut engine, &Tell::Status(Status::default())).unwrap();
+            if is_second {
+                tells(engine, None);
+            }
+        }
+        let name = "what_the_next_rack_does_not_have_is_told";
+        with_rack(name, rack, |folder, command| {
+            let (_far, keeper) = open_with(folder, command);
+            until(|| folder.join("second").exists().then_some(()));
+            keeper.set(0, "Gain", 0.5).unwrap();
+            std::fs::write(folder.join("set"), "").unwrap();
+            assert_eq!(not_set(&keeper), "Gain");
         });
     }
 

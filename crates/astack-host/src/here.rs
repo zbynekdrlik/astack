@@ -184,9 +184,9 @@ pub(crate) fn hold(chain: &mut Chain, held: &Held) -> Vec<Lost> {
 pub(crate) fn give(chain: &mut Chain, held: &Held) -> Vec<Lost> {
     held.give(|slot, id, _, at| {
         // Behind, it would not even be asked.
-        if !matches!(chain.inner.is_behind(), Ok(false)) {
+        let (Some(id), Ok(false)) = (id, chain.inner.is_behind()) else {
             return Given::Later;
-        }
+        };
         match chain.inner.set_parameter(slot, id, at) {
             // One that is busy was asked and comes to it.
             Ok(()) | Err(plughost::Error::Busy) => Given::Yes,

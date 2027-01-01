@@ -1241,8 +1241,9 @@ fn a_value_is_not_lost_behind_one_that_takes_long() {
     for slot in 0..2 {
         keeper.set(slot, "Gain", 1.0).expect("it has it");
     }
-    // Longer than anybody waits for an answer.
-    std::thread::sleep(Duration::from_secs(12));
+    // Longer than anybody waits for the first answer, and for that again before
+    // the second question.
+    std::thread::sleep(Duration::from_secs(22));
     std::fs::remove_file(&turning).expect("it was there");
     for slot in 0..2 {
         until_gain(&keeper, slot, 1.0);
