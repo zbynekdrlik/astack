@@ -2,6 +2,14 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.22.0
+
+- A chain is looked after while the window of one of its plug-ins opens (#44). A process that ends or hangs meanwhile is started again as fast as ever, and `Keeper::open_window` fails with `HostError::Down`. An opening has ten seconds; it had sixty. `Keeper::set_plugin_on` does not wait for the window, except with a rack.
+- `Keeper::end`: ends the plug-ins' process from any thread, also while another one waits in `open_window`.
+- **The sound of a player changes at the end of what it is fed** (#45): it goes out over the last 5 ms instead of breaking off, and comes in again over 5 ms. So a feed that is interrupted is no click. Whoever feeds a player stays more than 5 ms ahead of it; one that ran dry waits for 10 ms of sound, or for 5 ms in which nothing more comes. A file that ends in silence sounds as before.
+
+What to do: nothing. A thread that an application has only to open windows can go, if it does not mind waiting for them.
+
 ## 0.21.0
 
 No sound changes. A chain within the block is there before its plug-ins are, so one that cannot be loaded does not keep a whole mixer silent (#42).

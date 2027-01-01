@@ -113,16 +113,30 @@ pub(crate) struct Player {
     next: u64,
     jumps: u64,
     gain: Ramp,
+    /// How many frames it takes to come in or to go out.
+    fade: usize,
+    /// Frames in the ring that are not played yet, as far as it is known.
+    left: usize,
+    /// It runs dry: it goes out, and waits until there is enough to come in and go
+    /// out again.
+    waits: bool,
+    /// For so many frames nothing new came.
+    still: usize,
 }
 
 impl Player {
     pub fn new(rate: u32, frames: usize) -> (Self, Feed) {
         let (far, ring) = RingBuffer::new(frames);
+        let fade = samples(FADE_MS, f64::from(rate));
         let near = Self {
             ring,
             next: 0,
             jumps: 0,
-            gain: Ramp::new(0.0, samples(FADE_MS, f64::from(rate))),
+            gain: Ramp::new(0.0, fade),
+            fade: fade as usize,
+            left: 0,
+            waits: false,
+            still: 0,
         };
         let feed = Feed {
             ring: far,
@@ -148,6 +162,9 @@ impl Player {
 
     /// Plays the next block by `play`. The frames that should have been there
     /// and were not come back.
+    ///
+    /// The last frames there are go out, whether it is the end or a hole: nobody
+    /// knows that before the next ones should have come.
     pub fn process(&mut self, play: Play, [left, right]: [&mut [f64]; 2]) -> u64 {
         if self.jumps != play.jumps {
             if self.gain.value() == 0.0 {
@@ -158,26 +175,42 @@ impl Player {
                 self.jumps = play.jumps;
             }
         }
+        let here = self.ring.slots();
+        if here > self.left {
+            self.still = 0;
+        }
+        self.left = here;
         let mut missing = 0;
         for (left, right) in left.iter_mut().zip(right) {
             // It is there: from here on it is heard, and not before.
-            if self.next == play.from && !self.ring.is_empty() {
+            if self.next == play.from && self.left > 0 && self.jumps != play.jumps {
                 self.jumps = play.jumps;
+                self.waits = false;
             }
-            let is_heard = play.on && self.jumps == play.jumps;
+            let is_told = play.on && self.jumps == play.jumps;
+            let is_silent = self.gain.value() == 0.0;
+            // Nothing more comes: it is what is left of a file.
+            let is_rest = is_silent && self.left > 0 && self.still >= self.fade;
+            if self.left > 2 * self.fade || is_rest {
+                self.waits = false;
+            } else if self.left <= self.fade {
+                self.waits = true;
+            }
+            self.still = self.still.saturating_add(1);
+            let is_heard = is_told && !self.waits && self.left > self.fade;
             self.gain.set(if is_heard { 1.0 } else { 0.0 });
             let gain = self.gain.tick();
             (*left, *right) = (0.0, 0.0);
             // What is to be played next is not used up by the end of another.
             let is_kept = self.jumps != play.jumps && self.next == play.from;
-            if (gain == 0.0 && !is_heard) || is_kept {
+            if is_kept || (is_silent && self.waits) || (gain == 0.0 && !is_told) {
+                missing += u64::from(is_told);
                 continue;
             }
             if let Ok([l, r]) = self.ring.pop() {
                 (*left, *right) = (f64::from(l) * gain, f64::from(r) * gain);
                 self.next += 1;
-            } else {
-                missing += u64::from(is_heard);
+                self.left -= 1;
             }
         }
         missing

@@ -183,7 +183,8 @@ impl Control {
     }
 
     /// Frames that a player had to play and nobody had fed. At the end of a file
-    /// they go on until it is stopped.
+    /// they go on until it is stopped. After a hole it waits until 10 ms are there
+    /// again, or nothing more comes, and those frames are counted too.
     #[must_use]
     pub fn dry(&self, player: StripId) -> u64 {
         read(self.strip(player).map(|strip| &strip.dry))

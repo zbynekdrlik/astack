@@ -946,7 +946,8 @@ fn a_file_is_played_on_command() {
         .expect("fine");
     assert_eq!(rig.run(&[], output, 9)[BLOCK * 8], 0.0);
     assert!(feed.write([0.1; 2]) && feed.write([0.5; 2]));
-    rig.run(&[], output, 1);
+    // For 5 ms more may come.
+    rig.run(&[], output, 4);
     assert_eq!(rig.control.played(player), from + 1);
 }
 
@@ -1410,14 +1411,17 @@ fn a_feed_that_breaks_off_is_no_click_and_neither_is_its_return() {
 /// A feed that is hardly ahead is heard too, and stays ahead then.
 #[test]
 fn a_feed_in_small_pieces_is_heard_without_a_click() {
-    let mut ones = Ones::new();
-    for _ in 0..100 {
-        ones.feed(BLOCK);
-        ones.run(1);
+    for ahead in [0, 72, 400] {
+        let mut ones = Ones::new();
+        ones.feed(ahead);
+        for _ in 0..100 {
+            ones.feed(BLOCK);
+            ones.run(1);
+        }
+        let end = ones.heard.len() - 50 * BLOCK;
+        assert!(ones.heard[end..].iter().all(|x| *x == 1.0), "{ahead}");
+        assert!(ones.step() <= FADE, "{ahead}: {}", ones.step());
     }
-    let end = ones.heard.len() - 50 * BLOCK;
-    assert!(ones.heard[end..].iter().all(|x| *x == 1.0));
-    assert!(ones.step() <= FADE, "{}", ones.step());
 }
 
 /// What is left of a file after a hole is played to its end, however short it is.
