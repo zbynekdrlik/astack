@@ -117,7 +117,7 @@ impl LiveChain {
             Home::Here => {
                 let (pace, nobody) = (Pace::Live, ChainCanceller::new());
                 let (way, keeper) =
-                    here::open(application, plugins, setting, pace, ANSWERS, &nobody)?;
+                    here::open(application, plugins, setting, pace, &[], ANSWERS, &nobody)?;
                 (Way::Here(Box::new(way)), keeper)
             }
             Home::Rack(command) => {

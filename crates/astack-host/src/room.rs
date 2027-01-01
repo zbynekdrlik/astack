@@ -6,7 +6,9 @@
 //! moment on.
 //!
 //! Where Windows' own service for sound runs (MMCSS), the threads that compute
-//! have their priority from it instead, whatever is said here.
+//! have their priority from it instead, whatever is said here. Where it is
+//! switched off they are time critical: 15, before every ordinary thread of a
+//! program up to [`Priority::High`], and beside the time critical ones of others.
 
 use std::fmt;
 use std::str::FromStr;

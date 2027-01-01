@@ -43,6 +43,7 @@ fn direct(key: Option<usize>) -> Direct {
         rate: RATE,
         frames: FRAMES,
         key,
+        off: Vec::new(),
         room: Room::default(),
         variables: key.map(|_| (KEY.into(), "1".into())).into_iter().collect(),
     }
@@ -490,4 +491,65 @@ fn the_plug_ins_are_computed_before_all_ordinary_threads() {
         assert!(start.elapsed() < 2 * LONG, "it is still there");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Two plug-ins, of which one can be taken out while the other one stays.
+#[test]
+fn one_plug_in_is_switched_while_the_others_play_on() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let first = plugin(folder.path(), settings(0.5, 200));
+    let second = Plugin {
+        state: Some(SavedState::new(settings(0.25, 40).to_state())),
+        ..first.clone()
+    };
+    let file = first.file.clone();
+    let plugins = [first, second];
+    let open = |off: Vec<usize>| {
+        let direct = Direct {
+            off,
+            ..direct(None)
+        };
+        Door::open(helper(), &plugins, &direct)
+    };
+    let error = open(vec![1, 2]).map(|_| ()).expect_err("there are two");
+    assert!(error.to_string().contains("none at 2"), "{error}");
+
+    let (door, keeper) = open(vec![1]).expect("it opens");
+    let mut chain = DirectChain::enter(&door).expect("nobody is in it");
+    // The one that is off delays the sound as well, and was never heard.
+    assert_eq!(chain.latency(), 240);
+    let mut heard = Vec::new();
+    for _ in 0..20 {
+        heard.extend(block(&mut chain, 1.0, 0.0, LONG));
+    }
+    assert!(heard[240..].iter().all(|sample| *sample == 0.5));
+
+    keeper.set_plugin_on(1, true).expect("it is there");
+    let heard = until(&mut chain, 1.0, |heard| heard[FRAMES - 1] < 0.5);
+    assert!(heard[FRAMES - 1] > 0.3, "it comes in without a step");
+    until(&mut chain, 1.0, all(0.125));
+    keeper.set_plugin_on(0, false).expect("it is there");
+    until(&mut chain, 1.0, all(0.25));
+    assert_eq!(chain.latency(), 240);
+    assert!(keeper.set_plugin_on(2, false).is_err());
+
+    // It works on while it is off, so it can still take the others with it. The
+    // process after that one has the same one off.
+    event(&mut chain, CRASH, 1.0, 0.0, Duration::from_millis(50));
+    until(&mut chain, 1.0, all(1.0));
+    until(&mut chain, 1.0, |heard| {
+        assert!(heard[FRAMES - 1] >= 0.25, "both were heard");
+        all(0.25)(heard)
+    });
+
+    // While there is none it is taken all the same.
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).expect("renamed");
+    event(&mut chain, CRASH, 1.0, 0.0, Duration::from_millis(50));
+    until(&mut chain, 1.0, all(1.0));
+    until_told(&keeper, |status| status.process.is_none());
+    keeper.set_plugin_on(0, true).expect("the next one has it");
+    keeper.set_plugin_on(1, false).expect("the next one has it");
+    std::fs::rename(&away, &file).expect("renamed back");
+    until(&mut chain, 1.0, all(0.5));
 }

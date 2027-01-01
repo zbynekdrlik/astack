@@ -55,6 +55,7 @@ pub(crate) enum Command {
     Knobs(usize, Answer<Vec<Knob>>),
     Words(usize, u64, f64, Answer<String>),
     Turn(usize, u64, f64, Answer<()>),
+    Switch(usize, bool, Answer<()>),
     End,
 }
 
@@ -296,6 +297,26 @@ impl Keeper {
         self.ask(|answer| Command::Turn(slot, id, at, answer))
     }
 
+    /// Switches the plug-in at `slot` on or off, within 10 ms. Off, its sound is
+    /// left out, and what it got goes on, as late as with it, so that the way
+    /// through the chain stays as long as it is. It goes on working, so that it is
+    /// heard at once as it should be when it is switched on again; and should it
+    /// be late or crash meanwhile, that harms the chain as ever.
+    ///
+    /// It holds for every process that is started again, and one that does not run
+    /// just now gets it with its next start.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is no plug-in at `slot`, and when its process fails
+    /// meanwhile; the one after it has the change.
+    pub fn set_plugin_on(&self, slot: usize, on: bool) -> Result<(), HostError> {
+        if slot >= self.names.len() {
+            return Err(HostError::no_place(slot));
+        }
+        self.ask(|answer| Command::Switch(slot, on, answer))
+    }
+
     fn ask<T>(&self, command: impl FnOnce(Answer<T>) -> Command) -> Result<T, HostError> {
         let (answer, answered) = sync_channel(1);
         self.commands
@@ -464,6 +485,9 @@ impl Watch {
                 let turn = |watch: &mut Self| watch.chain.set(slot, id, at);
                 let _ = answer.send(self.running().and_then(turn));
             }
+            Command::Switch(slot, on, answer) => {
+                let _ = answer.send(self.switch(slot, on));
+            }
             Command::End => {}
         }
     }
@@ -473,6 +497,16 @@ impl Watch {
             Some(_) => Err(HostError::Down),
             None => Ok(self),
         }
+    }
+
+    fn switch(&mut self, slot: usize, on: bool) -> Result<(), HostError> {
+        if let Some(slot) = self.snapshot.get_mut(slot) {
+            slot.host_bypass = !on;
+        }
+        if self.again.is_none() {
+            self.chain.inner.set_host_bypass(slot, !on)?;
+        }
+        Ok(())
     }
 
     fn save(&mut self) -> Result<Vec<Option<SavedState>>, HostError> {

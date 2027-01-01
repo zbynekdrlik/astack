@@ -70,6 +70,7 @@ in_both_homes! {
     a_stall_too_long_is_covered_and_the_plug_in_plays_on,
     the_settings_saved_last_come_back,
     a_plug_in_that_plays_says_its_settings_and_is_turned,
+    one_plug_in_is_switched_off_and_stays_so_after_a_crash,
     a_new_delay_is_told_when_it_is_heard,
     a_plug_in_that_keeps_announcing_its_delay_is_heard_all_the_same,
     switched_off_and_on_the_sound_stays_in_its_place,
@@ -782,6 +783,29 @@ fn the_settings_saved_last_come_back(home: &Home) {
     run.until_back(1);
     assert_eq!(run.chain.latency(), ADDED + 960);
     run.verdict_as_reported();
+}
+
+fn one_plug_in_is_switched_off_and_stays_so_after_a_crash(home: &Home) {
+    let half = Settings {
+        gain: 0.5,
+        ..QUARTER
+    };
+    let mut run = Run::open(home, &[QUARTER, half]);
+    run.until_plugins();
+    let latency = run.chain.latency();
+    run.keeper().set_plugin_on(1, false).expect("it is there");
+    // What was on its way then fades.
+    run.gain = QUARTER.gain;
+    (0..12).for_each(|_| run.send(None));
+    run.until_plugins();
+    assert!(run.keeper().set_plugin_on(2, false).is_err());
+    run.fail(CRASH, 1);
+    run.until_back(1);
+    assert_eq!(run.chain.latency(), latency);
+    run.keeper().set_plugin_on(1, true).expect("it is there");
+    run.gain = QUARTER.gain * half.gain;
+    (0..12).for_each(|_| run.send(None));
+    run.until_plugins();
 }
 
 /// The setting `title` of the only plug-in, as it is now.

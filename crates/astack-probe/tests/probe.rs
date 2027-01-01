@@ -373,6 +373,20 @@ fn chains_that_add_no_delay_are_measured() {
             "{said}"
         );
     }
+    // Every block is waited for when the clock is slow enough.
+    let output = Command::new(env!("CARGO_BIN_EXE_astack-probe"))
+        .args(["direct", plugin, "--seconds", "1", "--frames", "4800"])
+        .args(["--slow", "3"])
+        .output()
+        .expect("astack-probe starts");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("the clock goes 3 times slower"), "{said}");
+    assert!(
+        said.contains("20 blocks of 4800 frames, 50000 us"),
+        "{said}"
+    );
+    assert!(said.contains("chain 1: 0 missed"), "{said}");
+
     let said = failure(&["direct", plugin, "--key", "2.0"]);
     assert!(said.contains("there is no chain 2"), "{said}");
     let given = ["--processors", "0", "--processors", "1"];

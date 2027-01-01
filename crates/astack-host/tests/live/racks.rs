@@ -122,6 +122,19 @@ fn a_rack_that_ends_leaves_the_dry_sound_until_another_is_there() {
 }
 
 #[test]
+fn a_plug_in_that_is_off_is_off_in_the_next_rack() {
+    let mut run = Run::open(&rack(), &[QUARTER, QUARTER]);
+    run.until_plugins();
+    run.keeper().set_plugin_on(0, false).expect("it is there");
+    run.gain = QUARTER.gain;
+    (0..12).for_each(|_| run.send(None));
+    run.until_plugins();
+    signal(my_rack(), "-KILL");
+    run.until("the failure is reported", |run| !run.failures().is_empty());
+    run.until_back(1);
+}
+
+#[test]
 fn a_rack_that_says_nothing_is_replaced() {
     another_rack("-STOP", Failure::Hung, "silent for 5 s");
 }

@@ -47,6 +47,7 @@ pub(crate) fn open(
     let mut wanted = Open {
         ring: String::new(),
         plugins: plugins.to_vec(),
+        off: Vec::new(),
         rate: setting.rate,
         quantum: setting.quantum,
         room: setting.room.to_variable(),
@@ -469,6 +470,18 @@ impl Watch {
             }
             Command::Turn(slot, id, at, answer) => {
                 let _ = answer.send(self.ask(&Ask::Turn(slot, id, at), done));
+            }
+            Command::Switch(slot, on, answer) => {
+                self.wanted.off.retain(|off| *off != slot);
+                if !on {
+                    self.wanted.off.push(slot);
+                }
+                // Without a rack the next one begins with it.
+                let switched = match self.rack {
+                    Some(_) => self.ask(&Ask::Switch(slot, on), done),
+                    None => Ok(()),
+                };
+                let _ = answer.send(switched);
             }
             Command::End => {}
         }

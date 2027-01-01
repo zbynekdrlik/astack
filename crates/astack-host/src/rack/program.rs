@@ -169,7 +169,15 @@ fn home(open: &Open, canceller: &ChainCanceller) -> Result<(Here, Keeper), HostE
         home: Home::Here,
     };
     let pace = Pace::InStep;
-    here::open(&application, &plugins, &setting, pace, PATIENCE, canceller)
+    here::open(
+        &application,
+        &plugins,
+        &setting,
+        pace,
+        &open.off,
+        PATIENCE,
+        canceller,
+    )
 }
 
 /// Hands on what the engine sends, and gives back what comes of it, until the
@@ -241,6 +249,10 @@ fn obey(keeper: &Keeper, ask: Ask) -> Result<Said, HostError> {
         Ask::Words(slot, id, at) => Said::Words(keeper.words(slot, id, at)?),
         Ask::Turn(slot, id, at) => {
             keeper.turn(slot, id, at)?;
+            Said::Done
+        }
+        Ask::Switch(slot, on) => {
+            keeper.set_plugin_on(slot, on)?;
             Said::Done
         }
     })
