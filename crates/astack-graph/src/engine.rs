@@ -162,9 +162,10 @@ impl Engine {
     /// for all that follow. Without any it is not waited at all.
     pub fn process(&mut self, start: u64, frames: usize, until: &[Instant]) {
         let frames = frames.min(self.block);
+        let is_first = self.next.is_none();
         self.follow(start, frames);
         if self.settings.update() {
-            self.take_settings();
+            self.take_settings(is_first);
         }
         for listener in &mut self.listeners {
             listener.begin(frames);
@@ -200,22 +201,28 @@ impl Engine {
         }
         for device in self.strips.iter_mut().flat_map(|strip| &mut strip.devices) {
             device.work.restart();
+            if let Steered::Before(_, past) = &mut device.key {
+                past.silence();
+            }
         }
         for limiter in self.outputs.iter_mut().flat_map(|to| &mut to.limiter) {
             limiter.restart();
         }
     }
 
-    fn take_settings(&mut self) {
+    /// Takes what was written. Without sound before it, it is there at once: what
+    /// is set low must not be heard on its way down.
+    fn take_settings(&mut self, is_first: bool) {
+        let follow = if is_first { Glide::jump } else { Glide::follow };
         let values = self.settings.output_buffer_mut();
         for (strip, values) in self.strips.iter_mut().zip(&values.strips) {
-            strip.follow(values);
+            strip.follow(values, is_first);
         }
         for (send, by) in self.sends.iter_mut().zip(&values.sends) {
-            send.gain.follow(*by);
+            follow(&mut send.gain, *by);
         }
         for (output, by) in self.outputs.iter_mut().zip(&values.outputs) {
-            output.gain.follow(*by);
+            follow(&mut output.gain, *by);
         }
         for (listener, at) in self.listeners.iter_mut().zip(&values.listeners) {
             listener.asked = *at;
@@ -310,7 +317,7 @@ impl Engine {
             return;
         }
         behind.0.take(&before.0, frames);
-        behind.1 = before.1 + device.work.latency();
+        behind.1 = before.1.saturating_add(device.work.latency());
         let sound = behind.0.first_mut(frames);
         // What comes out of it now is heard when the rest of its way is over.
         let heard = match self.plan {
@@ -349,7 +356,7 @@ impl Engine {
             let until = until.unwrap_or_else(Instant::now);
             beside.take(behind.0.first_mut(frames), until);
         }
-        behind.1 = before.1 + device.work.latency();
+        behind.1 = before.1.saturating_add(device.work.latency());
         check(device, shared, nth, behind, frames);
     }
 
@@ -390,7 +397,7 @@ impl Engine {
         for (output, shared) in self.outputs.iter_mut().zip(&self.shared.outputs) {
             fetch(&self.strips, output.from, &mut output.sound, frames);
             let own = output.limiter.as_ref().map_or(0, TruePeakLimiter::latency);
-            let late = late_at(&self.strips, output.from) + own;
+            let late = late_at(&self.strips, output.from).saturating_add(own);
             let total = match self.plan {
                 Plan::Early => late,
                 Plan::Together(total) => total,
@@ -404,8 +411,11 @@ impl Engine {
                     .add(limiter.process(output.sound.first_mut(frames)));
             }
             shared.peak.add(highest(output.sound.first(frames)));
-            shared.late.store((late + wait) as u64, Relaxed);
-            shared.room.store(total as i64 - late as i64, Relaxed);
+            shared.late.store(late.saturating_add(wait) as u64, Relaxed);
+            shared.room.store(
+                (total as i64).saturating_sub(i64::try_from(late).unwrap_or(i64::MAX)),
+                Relaxed,
+            );
         }
         for (listener, unheard) in self.listeners.iter_mut().zip(&self.shared.unheard) {
             if let Some(at) = listener.at {
@@ -444,10 +454,14 @@ impl Engine {
 }
 
 impl Strip {
-    fn follow(&mut self, values: &StripValues) {
-        self.trim.follow(values.trim);
-        self.fader.follow(values.fader);
+    fn follow(&mut self, values: &StripValues, is_first: bool) {
+        let follow = if is_first { Glide::jump } else { Glide::follow };
+        follow(&mut self.trim, values.trim);
+        follow(&mut self.fader, values.fader);
         for (side, gain) in self.sides.iter_mut().zip(values.sides) {
+            if is_first {
+                side.jump(gain);
+            }
             side.set(gain);
         }
         self.mute.set(if values.muted { 0.0 } else { 1.0 });

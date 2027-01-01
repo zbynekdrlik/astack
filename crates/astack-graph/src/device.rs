@@ -1,6 +1,6 @@
 //! What stands in the row of a strip, whichever it is.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::sync::Arc;
 
 use astack_core::{Adjust, Beside, Insert};
@@ -10,11 +10,17 @@ pub(crate) type Settings = Arc<dyn Any + Send + Sync>;
 
 /// An [`Adjust`] of any kind.
 pub(crate) trait Set: Insert {
+    /// Of what type its settings are.
+    fn kind(&self) -> TypeId;
     fn adjust_to(&mut self, settings: &(dyn Any + Send + Sync), on: bool);
     fn lowest(&mut self) -> f64;
 }
 
 impl<D: Adjust> Set for D {
+    fn kind(&self) -> TypeId {
+        TypeId::of::<D::Settings>()
+    }
+
     fn adjust_to(&mut self, settings: &(dyn Any + Send + Sync), on: bool) {
         // The id that they came by says which device this is.
         if let Some(settings) = settings.downcast_ref() {

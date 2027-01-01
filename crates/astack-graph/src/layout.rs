@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use astack_core::{Adjust, Beside, Insert};
 
-use crate::control::Control;
+use crate::control::{Control, Kinds};
 use crate::device::Work;
 use crate::engine::Engine;
+use crate::later::Later;
 use crate::listen::{Ears, Listener};
 use crate::player::{Feed, Player};
 use crate::settings::{Move, StripValues, Values};
@@ -111,6 +112,10 @@ pub enum Plan {
     Early,
     /// So many frames after its stamp at every output, whichever way it went.
     /// What meets in a bus is of the same moment.
+    ///
+    /// When a device changes its delay while it plays, the buses behind it wait as
+    /// long as its way takes then, and for some ten ms the other strips in them are
+    /// out of their place, too.
     Together(usize),
 }
 
@@ -127,6 +132,8 @@ pub enum LayoutError {
     NoBus(StripId),
     #[error("there is no {0:?}")]
     NoStrip(StripId),
+    #[error("the ceiling of {0:?} is no number")]
+    Ceiling(OutputId),
 }
 
 pub(crate) enum Begin {
@@ -166,6 +173,8 @@ pub struct Layout {
     pub(crate) sends: Vec<SendLayout>,
     pub(crate) outputs: Vec<OutputLayout>,
     pub(crate) listeners: Vec<Listener>,
+    /// What was wrong while it was made.
+    error: Option<LayoutError>,
 }
 
 impl Layout {
@@ -180,6 +189,7 @@ impl Layout {
             sends: Vec::new(),
             outputs: Vec::new(),
             listeners: Vec::new(),
+            error: None,
         }
     }
 
@@ -209,14 +219,15 @@ impl Layout {
     }
 
     fn work<D>(&mut self, strip: StripId, work: Work, key: Key) -> DeviceId<D> {
-        // A strip of another layout: it fails when it is built.
-        while self.strips.len() <= strip.0 {
-            self.strip(Begin::Input);
-        }
         let mut nth = 0;
-        if let Some(strip) = self.strips.get_mut(strip.0) {
-            nth = strip.devices.len();
-            strip.devices.push(DeviceLayout { work, key });
+        match self.strips.get_mut(strip.0) {
+            Some(strip) => {
+                nth = strip.devices.len();
+                strip.devices.push(DeviceLayout { work, key });
+            }
+            None => {
+                self.error.get_or_insert(LayoutError::NoStrip(strip));
+            }
         }
         DeviceId {
             strip: strip.0,
@@ -248,6 +259,19 @@ impl Layout {
         self.work(strip, Work::Beside(Box::new(device)), key)
     }
 
+    /// The same with one that is never waited for: it is handed a block and asked for
+    /// it in the next one. So it takes nothing of the time that the waves of a block
+    /// have, and its strip is later by as many frames as a block may have.
+    pub fn beside_later(
+        &mut self,
+        strip: StripId,
+        device: impl Beside + 'static,
+        key: Key,
+    ) -> DeviceId {
+        let later = Later::new(device, self.block);
+        self.work(strip, Work::Insert(Box::new(later)), key)
+    }
+
     /// Sends the sound of a place to a bus, at 0 dB at first.
     pub fn send(&mut self, from: Tap, to: StripId) -> SendId {
         self.sends.push(SendLayout { from, to });
@@ -257,11 +281,16 @@ impl Layout {
     /// An output with the sound of a place, at 0 dB at first. With a `ceiling`, in
     /// dB, a limiter keeps its true peaks there, which makes it later.
     pub fn output(&mut self, from: Tap, ceiling: Option<f64>) -> OutputId {
+        let id = OutputId(self.outputs.len());
+        if ceiling.is_some_and(|ceiling| !ceiling.is_finite()) {
+            self.error.get_or_insert(LayoutError::Ceiling(id));
+        }
         self.outputs.push(OutputLayout { from, ceiling });
-        OutputId(self.outputs.len() - 1)
+        id
     }
 
-    /// A listener whose sound waits for another thread, `frames` at most.
+    /// A listener whose sound waits for another thread, `frames` at most, or a block
+    /// when that is more.
     pub fn listener(&mut self, frames: usize) -> (ListenerId, Ears) {
         let (listener, ears) = Listener::new(self.rate, self.block, frames);
         self.listeners.push(listener);
@@ -282,9 +311,12 @@ impl Layout {
     ///
     /// Fails when the sound goes in a circle, and for strips and places that are
     /// not there.
-    pub fn build(self) -> Result<(Engine, Control), LayoutError> {
+    pub fn build(mut self) -> Result<(Engine, Control), LayoutError> {
         if self.block == 0 || self.rate == 0 {
             return Err(LayoutError::Empty);
+        }
+        if let Some(error) = self.error.take() {
+            return Err(error);
         }
         let order = order(&self)?;
         let rows = self.rows();
@@ -309,7 +341,17 @@ impl Layout {
             listeners: vec![None; self.listeners.len()],
         };
         let (near, far) = triple_buffer::triple_buffer(&values);
-        let control = Control::new(self.rate, rows, values, near, Arc::clone(&shared));
+        let kinds = self.strips.iter().map(|strip| Kinds {
+            is_player: matches!(strip.begin, Begin::Player(_)),
+            devices: (strip.devices.iter())
+                .map(|device| match &device.work {
+                    Work::Set(device) => Some(device.kind()),
+                    _ => None,
+                })
+                .collect(),
+        });
+        let kinds = kinds.collect();
+        let control = Control::new(self.rate, rows, kinds, values, near, Arc::clone(&shared));
         Ok((Engine::new(self, order, far, shared), control))
     }
 }

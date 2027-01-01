@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use assert_no_alloc::{assert_no_alloc, violation_count};
 use astack_core::{Beside, Insert};
 use astack_dynamics::{Gate, GateSettings};
+use astack_eq::settings::{Equaliser, EqualiserSettings};
 use astack_graph::{
     ChangeError, Control, DeviceId, Engine, Key, Layout, LayoutError, OutputId, Place, Plan,
     StripId, WavError,
@@ -395,6 +396,17 @@ fn what_cannot_be_is_not_built() {
     layout.input();
     layout.output(foreign.at(Place::In), None);
     assert_eq!(fails(layout), Some(LayoutError::NoStrip(foreign)));
+
+    // A device for a strip of another one.
+    let mut layout = new();
+    layout.input();
+    layout.insert(foreign, late(0, 1.0), Key::None);
+    assert_eq!(fails(layout), Some(LayoutError::NoStrip(foreign)));
+
+    let mut layout = new();
+    let hand = layout.input();
+    let output = layout.output(hand.at(Place::In), Some(f64::NAN));
+    assert_eq!(fails(layout), Some(LayoutError::Ceiling(output)));
 
     assert_eq!(
         fails(Layout::new(0, BLOCK, Plan::Early)),
@@ -980,4 +992,194 @@ fn the_hall_sounds_the_same_in_blocks_of_any_length() {
     );
     assert!(whole == hear(&[16]).0);
     assert!(whole == hear(&[1, 127, 64, 33]).0);
+}
+
+/// What is set low before there is sound is not heard on its way down.
+#[test]
+fn the_first_settings_are_there_at_once() {
+    for nth in 0..5 {
+        let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+        let (hand, sum) = (layout.input(), layout.bus());
+        let send = layout.send(hand.at(Place::AfterMute), sum);
+        let output = layout.output(sum.at(Place::AfterMute), None);
+        let mut rig = rig(layout);
+        let low = f64::NEG_INFINITY;
+        let change = rig.control.change().mute(hand, false).mute(sum, false);
+        let change = match nth {
+            0 => change.trim(hand, low),
+            1 => change.fader(hand, low),
+            2 => change.pan(hand, 1.0),
+            3 => change.send(send, low),
+            _ => change.output(output, low),
+        };
+        change.give().expect("fine");
+        let heard = rig.run(&[(hand, &level(1.0))], output, 10);
+        let peak = heard.iter().fold(0.0, |peak: f64, x| peak.max(x.abs()));
+        assert!(peak < 1e-15, "{nth}: {peak}");
+    }
+}
+
+/// The next file begins whole, however much is left of the one before.
+#[test]
+fn nothing_of_the_next_file_is_used_up_by_the_end_of_the_last_one() {
+    for left in [0, 200, 479, 5000] {
+        let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+        let (player, mut feed) = layout.player(100_000);
+        let output = layout.output(player.at(Place::In), None);
+        let mut rig = rig(layout);
+        for _ in 0..10 * BLOCK + left {
+            assert!(feed.write([0.25; 2]));
+        }
+        rig.control.change().play(player, 0).give().expect("fine");
+        rig.run(&[], output, 10);
+        let from = feed.written();
+        for frame in 0..2000 {
+            assert!(feed.write([1.0 + frame as f32; 2]));
+        }
+        rig.control
+            .change()
+            .play(player, from)
+            .give()
+            .expect("fine");
+        let heard = rig.run(&[], output, 15);
+        assert!(heard.contains(&1000.0), "left {left}");
+        let first = heard
+            .iter()
+            .position(|x| *x == 1000.0)
+            .expect("it was there")
+            - 999;
+        // At the latest with the block after the old one has gone out.
+        assert!(first <= 4 * BLOCK, "left {left}: {first}");
+        let second = heard[first + 1];
+        assert!(second > 0.0 && second <= 2.0, "left {left}: {second}");
+        assert_eq!(
+            rig.control.played(player),
+            from + (15 * BLOCK - first) as u64
+        );
+        assert_eq!(rig.control.dry(player), 0, "left {left}");
+    }
+}
+
+/// Told to play before anything is fed, it comes in when there is something.
+#[test]
+fn a_player_waits_for_its_first_frame() {
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let (player, mut feed) = layout.player(1000);
+    let output = layout.output(player.at(Place::In), None);
+    let mut rig = rig(layout);
+    rig.control.change().play(player, 0).give().expect("fine");
+    rig.run(&[], output, 10);
+    assert_eq!(
+        (rig.control.dry(player), rig.control.played(player)),
+        (0, 0)
+    );
+    for _ in 0..999 {
+        feed.write([1.0; 2]);
+    }
+    let heard = rig.run(&[], output, 5);
+    assert!(heard[0] < 0.01 && heard[490] == 1.0, "it comes in");
+}
+
+#[test]
+fn what_is_told_to_the_wrong_one_is_refused() {
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let hand = layout.input();
+    let gate = Gate::new(&GATE, RATE).expect("it can be");
+    layout.device(hand, gate, Key::None);
+    let mut rig = rig(layout);
+    let refused = [
+        rig.control.change().play(hand, 0).give(),
+        rig.control.change().stop(hand).give(),
+    ];
+    for refused in refused {
+        let error = ChangeError::Unknown("player StripId(0)".into());
+        assert_eq!(refused, Err(error));
+    }
+    let mut other = Layout::new(RATE, BLOCK, Plan::Early);
+    let strip = other.input();
+    let flat = EqualiserSettings { bands: Vec::new() };
+    let equaliser = Equaliser::new(&flat, RATE).expect("it can be");
+    let equaliser = other.device(strip, equaliser, Key::None);
+    let refused = rig.control.change().set(equaliser, &flat, true).give();
+    assert_eq!(refused, Err(ChangeError::Unknown("DeviceId(0, 0)".into())));
+}
+
+/// However late somebody says a source is, the sound thread goes on.
+#[test]
+fn no_lateness_is_too_much() {
+    for plan in [Plan::Early, Plan::Together(100)] {
+        let (mut rig, [fast, slow, ..], outputs, _) = two_ways(plan);
+        rig.control
+            .change()
+            .late(slow, usize::MAX)
+            .give()
+            .expect("fine");
+        rig.run(&[(fast, &level(1.0))], outputs[0], 3);
+        assert!(rig.control.room(outputs[0]) <= 0);
+    }
+}
+
+#[test]
+fn a_listener_has_room_for_a_block_at_least() {
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let hand = layout.input();
+    let output = layout.output(hand.at(Place::In), None);
+    let (listener, mut ears) = layout.listener(1);
+    let mut rig = rig(layout);
+    let change = rig
+        .control
+        .change()
+        .listen(listener, Some(hand.at(Place::In)));
+    change.give().expect("fine");
+    rig.run(&[(hand, &level(1.0))], output, 1);
+    assert_eq!(ears.take(&mut [0.0; 999]), 2 * BLOCK);
+}
+
+/// After a long hole the key of the block before it is silence.
+#[test]
+fn a_jump_of_the_time_silences_the_key_too() {
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let hand = layout.input();
+    layout.insert(hand, late(0, 0.0), Key::BlockBefore(hand.at(Place::In)));
+    let output = layout.output(hand.at(Place::BeforeFader), None);
+    let mut rig = rig(layout);
+    let heard = rig.run(&[(hand, &level(1.0))], output, 2);
+    assert_eq!(heard[BLOCK], 1.0);
+    rig.time += 10 * u64::from(RATE);
+    assert_eq!(rig.run(&[], output, 1), [0.0; BLOCK]);
+}
+
+/// A chain that is taken in the next block costs no wave, and its way is a block
+/// longer, whatever length the blocks have.
+#[test]
+fn a_chain_may_be_taken_a_block_later() {
+    let log = Arc::new(Mutex::new(Vec::with_capacity(9999)));
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let hand = layout.input();
+    let aside = Aside {
+        name: "a",
+        own: late(50, 2.0),
+        made: [Vec::with_capacity(BLOCK), Vec::with_capacity(BLOCK)],
+        log: Arc::clone(&log),
+    };
+    let device = layout.beside_later(hand, aside, Key::None);
+    let output = layout.output(hand.at(Place::BeforeFader), None);
+    let mut rig = rig(layout);
+    assert_eq!(rig.engine.waves(), 0);
+    let begin = rig.time;
+    let count = move |time: u64| (time - begin) as f64;
+    let mut heard = Vec::new();
+    for frames in [128, 1, 64, 127, 0, 128, 128, 33, 128] {
+        rig.block(&[(hand, &count)], frames);
+        heard.extend_from_slice(rig.engine.output(output, frames)[0]);
+    }
+    for (at, heard) in heard.iter().enumerate() {
+        assert_eq!(*heard, 2.0 * (at as f64 - 178.0).max(0.0), "at {at}");
+    }
+    assert_eq!(rig.control.late(output), 178);
+    assert_eq!(rig.control.latency(device), 178);
+    // After a jump nothing of before is heard.
+    rig.time += 10 * u64::from(RATE);
+    let heard = rig.run(&[], output, 4);
+    assert_eq!(heard, vec![0.0; 4 * BLOCK]);
 }

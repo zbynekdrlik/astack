@@ -11,6 +11,7 @@ No sound changes. New is `astack-graph`, the graph of a mixer (#34), for the hal
 - `Plan::Early` waits for nobody. `Plan::Together(frames)` brings every way to the same moment after its stamp, in the buses too.
 - A `Change` is made whole from one sample on or not at all. A fader moves within 10 ms, `fade` evenly in dB over any time until something else is written to it.
 - Devices that compute beside the sound thread, as a `DirectChain`, are handed their blocks together and waited for together; `Engine::waves` says how many times in a block.
+- One that must cost nothing of a block's time is taken in the next block instead (`Layout::beside_later`), a block later.
 - A key can be taken from the block before, for what hears the loudspeakers.
 - 21 inputs, 3 buses and 7 stereo outputs take 0.05 ms of a block's 1.33 on a server of ours, without what the devices cost.
 

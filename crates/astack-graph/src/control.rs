@@ -1,5 +1,6 @@
 //! The half that changes the mixer and reads what it says.
 
+use std::any::TypeId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
@@ -15,12 +16,20 @@ use crate::shared::{DeviceShared, OutputShared, Shared, StripShared};
 /// The highest gain of a fader, a trim, a send and an output, in dB.
 const HIGHEST_DB: f64 = 40.0;
 
+/// What can be told to a strip.
+pub(crate) struct Kinds {
+    pub is_player: bool,
+    /// The type of the settings that each device takes.
+    pub devices: Vec<Option<TypeId>>,
+}
+
 /// Changes the mixer and reads what it says, from any thread but the one with
 /// the sound.
 pub struct Control {
     rate: u32,
     /// How many devices each strip has.
     rows: Vec<usize>,
+    kinds: Vec<Kinds>,
     now: Values,
     /// Counts what was written.
     stamp: u64,
@@ -35,7 +44,7 @@ pub enum ChangeError {
     Setting(#[from] SettingError),
     #[error(transparent)]
     Place(#[from] LayoutError),
-    /// An id of another layout.
+    /// An id of another layout, or a strip that is no player.
     #[error("there is no {0}")]
     Unknown(String),
 }
@@ -53,6 +62,7 @@ impl Control {
     pub(crate) fn new(
         rate: u32,
         rows: Vec<usize>,
+        kinds: Vec<Kinds>,
         now: Values,
         settings: triple_buffer::Input<Values>,
         shared: Arc<Shared>,
@@ -60,6 +70,7 @@ impl Control {
         Self {
             rate,
             rows,
+            kinds,
             now,
             stamp: 0,
             settings,
@@ -220,6 +231,13 @@ impl Change<'_> {
         }
     }
 
+    fn player(&mut self, strip: StripId, change: impl FnOnce(&mut StripValues)) {
+        match self.control.kinds.get(strip.0) {
+            Some(kinds) if !kinds.is_player => self.unknown(&format_args!("player {strip:?}")),
+            _ => self.strip(strip, change),
+        }
+    }
+
     /// What is heard of the strip's sound in front of its devices, in dB, for
     /// another sensitivity. From -∞ up to 40, as with every gain here.
     pub fn trim(mut self, strip: StripId, db: f64) -> Self {
@@ -271,15 +289,20 @@ impl Change<'_> {
         if self.found(D::check(settings)).is_none() {
             return self;
         }
+        let strip = self.control.kinds.get(device.strip);
+        let kind = strip.and_then(|strip| strip.devices.get(device.nth).copied()?);
+        if kind != Some(TypeId::of::<D::Settings>()) {
+            self.unknown(&device);
+            return self;
+        }
         let values = DeviceValues {
             settings: Arc::new(settings.clone()),
             on,
             stamp: self.stamp(),
         };
         let strip = self.next.strips.get_mut(device.strip);
-        match strip.and_then(|strip| strip.devices.get_mut(device.nth)) {
-            Some(slot) => *slot = Some(values),
-            None => self.unknown(&device),
+        if let Some(slot) = strip.and_then(|strip| strip.devices.get_mut(device.nth)) {
+            *slot = Some(values);
         }
         self
     }
@@ -323,11 +346,12 @@ impl Change<'_> {
     }
 
     /// A player goes on with the frame that [`Feed::written`](crate::Feed::written)
-    /// gives this number. What was fed before that is passed over; when it was not
-    /// fed yet, the player waits for it.
+    /// gives this number. What was fed before that is passed over, and what plays
+    /// goes out meanwhile; when the frame was not fed yet, the player waits for it.
+    /// It cannot go back: for a number that is over already it goes on where it is.
     pub fn play(mut self, player: StripId, from: u64) -> Self {
         let jumps = self.stamp();
-        self.strip(player, |values| {
+        self.player(player, |values| {
             values.play = Play {
                 on: true,
                 from,
@@ -339,11 +363,12 @@ impl Change<'_> {
 
     /// A player goes out within 5 ms. What it was fed stays.
     pub fn stop(mut self, player: StripId) -> Self {
-        self.strip(player, |values| values.play.on = false);
+        self.player(player, |values| values.play.on = false);
         self
     }
 
-    /// Makes all these changes from the beginning of the next block on.
+    /// Makes all these changes from the beginning of the next block on. Before the
+    /// first block everything but the mutes is there at once.
     ///
     /// # Errors
     ///

@@ -61,6 +61,10 @@ impl Past {
         (self.sound.first(self.length)).map(|side| side.get(from..).unwrap_or_default())
     }
 
+    pub fn silence(&mut self) {
+        self.sound.silence(self.length);
+    }
+
     pub fn push(&mut self, new: [&[f64]; 2]) {
         for (side, new) in self.sound.first_mut(self.length).into_iter().zip(new) {
             let new = new.get(..side.len().min(new.len())).unwrap_or_default();

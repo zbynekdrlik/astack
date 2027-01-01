@@ -149,28 +149,35 @@ impl Player {
     /// Plays the next block by `play`. The frames that should have been there
     /// and were not come back.
     pub fn process(&mut self, play: Play, [left, right]: [&mut [f64]; 2]) -> u64 {
-        let is_silent = self.gain.value() == 0.0;
-        if self.jumps != play.jumps && is_silent {
-            self.pass_over(play.from.saturating_sub(self.next));
-            // Else the rest of it is still to be written.
-            if self.next >= play.from {
+        if self.jumps != play.jumps {
+            if self.gain.value() == 0.0 {
+                self.pass_over(play.from.saturating_sub(self.next));
+            }
+            // It cannot go back.
+            if self.next > play.from {
                 self.jumps = play.jumps;
             }
         }
-        let is_heard = play.on && self.jumps == play.jumps;
-        self.gain.set(if is_heard { 1.0 } else { 0.0 });
         let mut missing = 0;
         for (left, right) in left.iter_mut().zip(right) {
+            // It is there: from here on it is heard, and not before.
+            if self.next == play.from && !self.ring.is_empty() {
+                self.jumps = play.jumps;
+            }
+            let is_heard = play.on && self.jumps == play.jumps;
+            self.gain.set(if is_heard { 1.0 } else { 0.0 });
             let gain = self.gain.tick();
             (*left, *right) = (0.0, 0.0);
-            if gain == 0.0 && !is_heard {
+            // What is to be played next is not used up by the end of another.
+            let is_kept = self.jumps != play.jumps && self.next == play.from;
+            if (gain == 0.0 && !is_heard) || is_kept {
                 continue;
             }
             if let Ok([l, r]) = self.ring.pop() {
                 (*left, *right) = (f64::from(l) * gain, f64::from(r) * gain);
                 self.next += 1;
             } else {
-                missing += 1;
+                missing += u64::from(is_heard);
             }
         }
         missing

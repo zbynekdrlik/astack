@@ -128,6 +128,13 @@ impl Glide {
         self.ramp.jump(from);
     }
 
+    /// Is there at once, when there is no sound yet that could click.
+    pub fn jump(&mut self, by: Move) {
+        self.stamp = by.stamp;
+        self.fade = None;
+        self.ramp.jump(by.gain);
+    }
+
     /// The gain while it rests.
     pub fn resting(&self) -> Option<f64> {
         (self.fade.is_none() && !self.ramp.is_moving()).then(|| self.ramp.value())

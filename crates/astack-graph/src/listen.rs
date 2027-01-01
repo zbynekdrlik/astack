@@ -42,7 +42,7 @@ pub(crate) struct Listener {
 
 impl Listener {
     pub fn new(rate: u32, block: usize, frames: usize) -> (Self, Ears) {
-        let (ring, far) = RingBuffer::new(2 * frames);
+        let (ring, far) = RingBuffer::new(2 * frames.max(block));
         let near = Self {
             at: None,
             asked: None,
