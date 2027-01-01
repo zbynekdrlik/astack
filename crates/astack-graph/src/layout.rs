@@ -279,7 +279,7 @@ impl Layout {
     }
 
     /// An output with the sound of a place, at 0 dB at first. With a `ceiling`, in
-    /// dB, a limiter keeps its true peaks there, which makes it later.
+    /// dB, a limiter keeps its true peaks there, which makes it some 10 ms later.
     pub fn output(&mut self, from: Tap, ceiling: Option<f64>) -> OutputId {
         let id = OutputId(self.outputs.len());
         if ceiling.is_some_and(|ceiling| !ceiling.is_finite()) {
@@ -506,15 +506,4 @@ pub(crate) fn waves(steps: &[Step]) -> usize {
         _ => 0,
     });
     waves.max().unwrap_or(0)
-}
-
-impl fmt::Debug for Layout {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Layout")
-            .field("rate", &self.rate)
-            .field("block", &self.block)
-            .field("plan", &self.plan)
-            .field("rows", &self.rows())
-            .finish_non_exhaustive()
-    }
 }

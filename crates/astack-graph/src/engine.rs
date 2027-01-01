@@ -171,21 +171,20 @@ impl Engine {
             listener.begin(frames);
         }
         for nth in 0..self.steps.len() {
-            let Some(step) = self.steps.get(nth).copied() else {
-                continue;
-            };
-            match step {
-                Step::Begin(strip) => self.begin(strip, start, frames),
-                Step::Device(strip, nth) | Step::Hand(strip, nth) => {
+            // What it gives back says only whether there was such a strip.
+            let _ = match self.steps.get(nth).copied() {
+                None => None,
+                Some(Step::Begin(strip)) => self.begin(strip, start, frames),
+                Some(Step::Device(strip, nth) | Step::Hand(strip, nth)) => {
                     self.steer((strip, nth), start, frames);
-                    self.run((strip, nth), start, frames);
+                    self.run((strip, nth), start, frames)
                 }
-                Step::Take(strip, nth, wave) => {
+                Some(Step::Take(strip, nth, wave)) => {
                     let until = until.get(wave).or(until.last()).copied();
-                    self.take((strip, nth), until, frames);
+                    self.take((strip, nth), until, frames)
                 }
-                Step::End(strip) => self.end(strip, frames),
-            }
+                Some(Step::End(strip)) => self.end(strip, frames),
+            };
         }
         self.give(start, frames);
         self.shared.blocks.fetch_add(1, Relaxed);
@@ -230,7 +229,7 @@ impl Engine {
     }
 
     /// The sound comes into a strip.
-    fn begin(&mut self, nth: usize, start: u64, frames: usize) {
+    fn begin(&mut self, nth: usize, start: u64, frames: usize) -> Option<()> {
         let Self {
             strips,
             sends,
@@ -245,22 +244,16 @@ impl Engine {
             let latest = lates.map(|send| late_at(strips, send.from)).max();
             late = Some(latest.unwrap_or(0));
             for way in ways {
-                let Some(send) = sends.get_mut(*way) else {
-                    continue;
-                };
+                let send = sends.get_mut(*way)?;
                 fetch(strips, send.from, between, frames);
                 let wait = late.unwrap_or(0) - late_at(strips, send.from);
                 hold(&mut send.line, start, wait, between, frames);
                 add(between, sum, &mut send.gain, frames);
             }
         }
-        let (Some(strip), Some(shared)) = (strips.get_mut(nth), self.shared.strips.get(nth)) else {
-            return;
-        };
+        let (strip, shared) = (strips.get_mut(nth)?, self.shared.strips.get(nth)?);
         let Strip { source, places, .. } = strip;
-        let Some((sound, place_late)) = places.first_mut() else {
-            return;
-        };
+        let (sound, place_late) = places.first_mut()?;
         *place_late = late.unwrap_or(strip.late);
         match &mut strip.begin {
             Source::Input => {
@@ -279,6 +272,7 @@ impl Engine {
         }
         amplify(sound, &mut strip.trim, frames);
         measure(shared, 0, sound, frames);
+        Some(())
     }
 
     /// Gets the sound that steers a device ready, in `between`.
@@ -296,17 +290,11 @@ impl Engine {
     }
 
     /// Runs a device, or hands it its sound.
-    fn run(&mut self, (strip, nth): (usize, usize), start: u64, frames: usize) {
-        let (Some(strip), Some(shared)) =
-            (self.strips.get_mut(strip), self.shared.strips.get(strip))
-        else {
-            return;
-        };
-        let (Some(device), Some([before, behind])) =
-            (strip.devices.get_mut(nth), two(&mut strip.places, nth))
-        else {
-            return;
-        };
+    fn run(&mut self, (strip, nth): (usize, usize), start: u64, frames: usize) -> Option<()> {
+        let shared = self.shared.strips.get(strip)?;
+        let strip = self.strips.get_mut(strip)?;
+        let device = strip.devices.get_mut(nth)?;
+        let [before, behind] = two(&mut strip.places, nth)?;
         let key = match &device.key {
             Steered::Not => [&[][..]; 2],
             Steered::Now(..) => self.between.first(frames),
@@ -314,7 +302,7 @@ impl Engine {
         };
         if let Work::Beside(beside) = &mut device.work {
             beside.hand(before.0.first(frames), key);
-            return;
+            return Some(());
         }
         behind.0.take(&before.0, frames);
         behind.1 = before.1.saturating_add(device.work.latency());
@@ -338,38 +326,34 @@ impl Engine {
             Work::Beside(_) => {}
         }
         check(device, shared, nth, behind, frames);
+        Some(())
     }
 
     /// Takes what a device beside has made.
-    fn take(&mut self, (strip, nth): (usize, usize), until: Option<Instant>, frames: usize) {
-        let (Some(strip), Some(shared)) =
-            (self.strips.get_mut(strip), self.shared.strips.get(strip))
-        else {
-            return;
-        };
-        let (Some(device), Some([before, behind])) =
-            (strip.devices.get_mut(nth), two(&mut strip.places, nth))
-        else {
-            return;
-        };
+    fn take(
+        &mut self,
+        (strip, nth): (usize, usize),
+        until: Option<Instant>,
+        frames: usize,
+    ) -> Option<()> {
+        let shared = self.shared.strips.get(strip)?;
+        let strip = self.strips.get_mut(strip)?;
+        let device = strip.devices.get_mut(nth)?;
+        let [before, behind] = two(&mut strip.places, nth)?;
         if let Work::Beside(beside) = &mut device.work {
             let until = until.unwrap_or_else(Instant::now);
             beside.take(behind.0.first_mut(frames), until);
         }
         behind.1 = before.1.saturating_add(device.work.latency());
         check(device, shared, nth, behind, frames);
+        Some(())
     }
 
     /// Fader, pan and mute of a strip.
-    fn end(&mut self, nth: usize, frames: usize) {
-        let (Some(strip), Some(shared)) = (self.strips.get_mut(nth), self.shared.strips.get(nth))
-        else {
-            return;
-        };
+    fn end(&mut self, nth: usize, frames: usize) -> Option<()> {
+        let (strip, shared) = (self.strips.get_mut(nth)?, self.shared.strips.get(nth)?);
         let devices = strip.devices.len();
-        let Some([before, fader]) = two(&mut strip.places, devices) else {
-            return;
-        };
+        let [before, fader] = two(&mut strip.places, devices)?;
         fader.0.take(&before.0, frames);
         fader.1 = before.1;
         amplify(&mut fader.0, &mut strip.fader, frames);
@@ -377,9 +361,7 @@ impl Engine {
             ramp(side, gain);
         }
         measure(shared, devices + 1, &fader.0, frames);
-        let Some([fader, mute]) = two(&mut strip.places, devices + 1) else {
-            return;
-        };
+        let [fader, mute] = two(&mut strip.places, devices + 1)?;
         mute.0.take(&fader.0, frames);
         mute.1 = fader.1;
         let gain = strip.mute;
@@ -389,6 +371,7 @@ impl Engine {
             ramp(side, &mut strip.mute);
         }
         measure(shared, devices + 2, &mute.0, frames);
+        Some(())
     }
 
     /// When all is computed: to the outputs, the listeners, and what is kept for

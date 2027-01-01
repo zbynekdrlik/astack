@@ -19,10 +19,8 @@ impl Ears {
     pub fn take(&mut self, to: &mut [f32]) -> usize {
         // Whole frames only.
         let samples = self.0.slots().min(to.len()) & !1;
-        let Ok(chunk) = self.0.read_chunk(samples) else {
-            return 0;
-        };
-        for (to, from) in to.iter_mut().zip(chunk) {
+        let sound = self.0.read_chunk(samples).into_iter().flatten();
+        for (to, from) in to.iter_mut().zip(sound) {
             *to = from;
         }
         samples

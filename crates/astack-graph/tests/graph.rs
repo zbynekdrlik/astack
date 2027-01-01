@@ -672,6 +672,53 @@ fn ids_of_another_layout_are_refused() {
     assert_eq!(rig.control.lowest(device), 1.0);
 }
 
+/// What cannot be is refused for a device as for a fader.
+#[test]
+fn a_device_and_a_way_refuse_what_they_cannot_have() {
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let (hand, sum) = (layout.input(), layout.bus());
+    let gate = Gate::new(&GATE, RATE).expect("it can be");
+    // An id can be kept in two places.
+    let [gate, same] = [layout.device(hand, gate, Key::None); 2];
+    let send = layout.send(hand.at(Place::In), sum);
+    let mut rig = rig(layout);
+    let never = GateSettings {
+        attack_ms: -1.0,
+        ..GATE
+    };
+    let refused = [
+        rig.control.change().set(gate, &never, true).give(),
+        rig.control.change().send(send, f64::NAN).give(),
+    ];
+    for refused in refused {
+        assert!(matches!(refused, Err(ChangeError::Setting(_))));
+    }
+    rig.control
+        .change()
+        .set(same, &GATE, true)
+        .give()
+        .expect("fine");
+}
+
+/// A chain beside the sound thread starts anew after a jump, too.
+#[test]
+fn a_jump_of_the_time_starts_what_is_beside_anew() {
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let hand = layout.input();
+    let aside = Aside {
+        name: "a",
+        own: late(100, 1.0),
+        made: [Vec::with_capacity(BLOCK), Vec::with_capacity(BLOCK)],
+        log: Arc::new(Mutex::new(Vec::with_capacity(99))),
+    };
+    layout.beside(hand, aside, Key::None);
+    let output = layout.output(hand.at(Place::BeforeFader), None);
+    let mut rig = rig(layout);
+    rig.run(&[(hand, &level(1.0))], output, 3);
+    rig.time -= 1;
+    assert_eq!(rig.run(&[], output, 1), [0.0; BLOCK]);
+}
+
 /// A gate of ours, steered by another strip, by way of its settings.
 #[test]
 fn a_device_is_set_together_with_all_else() {
@@ -840,6 +887,37 @@ fn a_file_is_played_on_command() {
     assert_eq!(rig.control.played(player), from + 1);
 }
 
+/// A file of numbers with a point; and a player that is sent back goes on.
+#[test]
+fn a_player_cannot_go_back() {
+    let file = tempfile::NamedTempFile::new()
+        .expect("a file")
+        .into_temp_path();
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: RATE,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&file, spec).expect("a file");
+    for frame in 0..9000 {
+        writer.write_sample(frame as f32).expect("there is room");
+    }
+    writer.finalize().expect("there is room");
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let (player, mut feed) = layout.player(9000);
+    let output = layout.output(player.at(Place::In), None);
+    let mut rig = rig(layout);
+    feed.write_wav(&file, Duration::ZERO, || false)
+        .expect("it is fine");
+    rig.control.change().play(player, 0).give().expect("fine");
+    rig.run(&[], output, 10);
+    rig.control.change().play(player, 0).give().expect("fine");
+    let heard = rig.run(&[], output, 10);
+    let due: Vec<f64> = (1280..2560).map(f64::from).collect();
+    assert_eq!(heard, due);
+}
+
 #[test]
 fn a_file_waits_for_room_and_has_the_right_rate() {
     let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
@@ -912,11 +990,14 @@ fn a_jump_of_the_time_starts_the_devices_anew() {
         let hand = layout.input();
         layout.insert(hand, late(100, 1.0), Key::None);
         let output = layout.output(hand.at(Place::BeforeFader), None);
+        let limited = layout.output(hand.at(Place::In), Some(0.0));
         let mut rig = rig(layout);
-        rig.run(&[(hand, &level(1.0))], output, 3);
+        rig.run(&[(hand, &level(1.0))], output, 20);
         rig.time = rig.time.saturating_add_signed(jump);
         let heard = rig.run(&[], output, 1);
         assert_eq!(heard[0], f64::from(u8::from(!is_new)), "{jump}");
+        let limited = rig.engine.output(limited, 1)[0][0];
+        assert_eq!(limited == 0.0, is_new, "{jump}: {limited}");
     }
 }
 
