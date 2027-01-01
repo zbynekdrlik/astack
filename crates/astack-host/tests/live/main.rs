@@ -85,6 +85,10 @@ in_both_homes! {
     a_plug_in_and_its_window_know_nothing_of_a_scaled_screen,
     #[cfg(windows)]
     the_process_runs_where_it_is_told_after_a_crash_too,
+    #[cfg(windows)]
+    plug_ins_with_a_priority_stay_behind_the_sound,
+    #[cfg(windows)]
+    plug_ins_without_one_go_before_all_ordinary_threads,
 }
 
 /// A rack on this system. What it cannot say through its engine it writes to
@@ -725,6 +729,82 @@ fn the_process_runs_where_it_is_told_after_a_crash_too(home: &Home) {
     let second = run.keeper().status().process.expect("it runs again");
     assert_ne!(first, second);
     assert_eq!(runs_where(second), "1 BelowNormal");
+}
+
+/// The highest priority among the threads of `process`.
+#[cfg(windows)]
+#[allow(unsafe_code)] // Windows' own functions.
+fn highest_priority(process: u32) -> i32 {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32Next,
+    };
+    let mut thread = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut highest = 0;
+    // SAFETY: it says its own size, and the handle is closed once.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).expect("Windows tells what runs");
+        while Thread32Next(all, &mut thread).is_ok() {
+            if thread.th32OwnerProcessID == process {
+                highest = highest.max(thread.tpBasePri);
+            }
+        }
+        CloseHandle(all).expect("it was open");
+    }
+    highest
+}
+
+/// Whether Windows' service for sound gives threads their priority here.
+#[cfg(windows)]
+#[allow(unsafe_code)] // Windows' own functions.
+fn has_service_for_sound() -> bool {
+    use windows::Win32::System::Threading::{
+        AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
+    };
+    let mut index = 0;
+    // SAFETY: a name that ends with 0 and a number, and the task is left once.
+    unsafe {
+        AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut index)
+            .and_then(|task| AvRevertMmThreadCharacteristics(task))
+            .is_ok()
+    }
+}
+
+#[cfg(windows)]
+fn highest_of_plug_ins(home: &Home, room: Room) -> i32 {
+    let mut run = Run::open_as(
+        &Setting {
+            room,
+            ..setting(home)
+        },
+        &[QUARTER],
+    );
+    // They are heard, so they compute.
+    run.until_plugins();
+    highest_priority(run.keeper().status().process.expect("it runs"))
+}
+
+/// CI tries these two with the service for sound and without it (#52).
+#[cfg(windows)]
+fn plug_ins_with_a_priority_stay_behind_the_sound(home: &Home) {
+    use astack_host::Priority;
+
+    let room = Room::new(None, Some(Priority::BelowNormal)).expect("it can be");
+    let highest = highest_of_plug_ins(home, room);
+    // The highest of the class that is not time critical is 8.
+    assert!(
+        has_service_for_sound() || highest <= 8,
+        "one runs at {highest}"
+    );
+}
+
+#[cfg(windows)]
+fn plug_ins_without_one_go_before_all_ordinary_threads(home: &Home) {
+    let highest = highest_of_plug_ins(home, Room::default());
+    assert!(highest >= 15, "the highest runs at {highest}");
 }
 
 fn a_hang_leaves_the_dry_sound_until_the_plug_in_is_back(home: &Home) {

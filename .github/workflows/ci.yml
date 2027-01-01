@@ -57,6 +57,7 @@ jobs:
           sc.exe stop MMCSS
           $PSNativeCommandUseErrorActionPreference = $true
           cargo test --locked -p astack-host --test direct the_plug_ins_are_computed_before
+          cargo test --locked -p astack-host --test live plug_ins_with
           cargo test --locked -p astack-probe --test probe measured -- --nocapture | Tee-Object without.txt
           if (-not (Select-String -Quiet "goes before others by itself" without.txt)) { throw "the service was there" }
       - name: The parts that process sound compile for a page

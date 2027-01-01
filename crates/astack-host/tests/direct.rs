@@ -491,12 +491,28 @@ fn highest_priority(name: &str) -> i32 {
 #[cfg(windows)]
 #[test]
 fn the_plug_ins_are_computed_before_all_ordinary_threads() {
+    computed_before_others("before-others.exe", Room::default());
+}
+
+/// They have to be done within the block, whatever class their process has.
+#[cfg(windows)]
+#[test]
+fn the_plug_ins_are_computed_before_them_from_a_lower_class_too() {
+    let room = Room::new(None, Some(astack_host::Priority::BelowNormal)).expect("it can be");
+    computed_before_others("from-below.exe", room);
+}
+
+#[cfg(windows)]
+fn computed_before_others(name: &str, room: Room) {
     let folder = tempfile::tempdir().expect("a folder");
-    let name = "before-others.exe";
     let helper = folder.path().join(name);
     std::fs::copy(self::helper(), &helper).expect("there is room");
     let plugins = [plugin(folder.path(), settings(0.5, 0))];
-    let (_door, keeper) = Door::open(&helper, &plugins, &direct(None)).expect("it opens");
+    let direct = Direct {
+        room,
+        ..direct(None)
+    };
+    let (_door, keeper) = Door::open(&helper, &plugins, &direct).expect("it opens");
     let start = Instant::now();
     while highest_priority(name) < 15 {
         let highest = highest_priority(name);
