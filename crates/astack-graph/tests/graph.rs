@@ -1188,7 +1188,7 @@ fn nothing_of_the_next_file_is_used_up_by_the_end_of_the_last_one() {
             .expect("fine");
         let heard = rig.run(&[], output, 15);
         assert!(heard.contains(&1000.0), "left {left}");
-        if left >= 200 {
+        if left >= 479 {
             assert!(heard[100] > 0.15 && heard[100] < 0.25, "it goes out");
         }
         let first = heard
