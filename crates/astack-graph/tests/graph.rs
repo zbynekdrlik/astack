@@ -286,6 +286,8 @@ fn a_bus_waits_for_the_end_of_a_strip() {
     let output = layout.output(sum.at(Place::In), None);
     let mut rig = rig(layout);
     rig.open(&[hand, sum]);
+    // Both come in first.
+    rig.run(&[], output, 20);
     let begin = rig.time;
     let count = move |time: u64| (time - begin) as f64 / 1024.0;
     let heard = rig.run(&[(hand, &count)], output, 4);
