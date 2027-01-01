@@ -550,3 +550,47 @@ impl Chain {
         })
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A file may be looked into beside the sound of other chains.
+    #[test]
+    fn the_look_into_a_file_has_the_room_of_its_chain_and_nothing_else_of_it() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (program, said) = (folder.path().join("home"), folder.path().join("said"));
+        // Written by another process: one that this one starts just then would have
+        // it open too, and a file that is written cannot be started.
+        let text = format!(
+            "#!/bin/sh\necho \"$ASTACK_ROOM,$OTHER\" >> '{}'\n",
+            said.display()
+        );
+        let made = std::process::Command::new("sh")
+            .args(["-c", r#"printf %s "$1" > "$2" && chmod +x "$2""#, "sh"])
+            .args([text.as_ref(), program.as_os_str()])
+            .status();
+        assert!(made.expect("a shell").success());
+        let file = astack_testplug::install(folder.path()).expect("the test plug-in was built");
+        let room = Room::new(Some(&[1, 2]), None).expect("they can be there");
+        let started = Chain::start(
+            &program,
+            &[Plugin { file, state: None }],
+            Sound {
+                rate: 48_000,
+                block: 64,
+                live: true,
+            },
+            Places::default(),
+            SpawnOptions::new(HostIdentity::default(), Timeouts::default()),
+            &ScanControl::default(),
+            (&room, &[("OTHER".into(), "x".into())]),
+        );
+        assert!(started.is_err(), "that is no home of plug-ins");
+        let said = std::fs::read_to_string(said).expect("it was started");
+        assert_eq!(
+            said.lines().next(),
+            Some(&*format!("{},", room.to_variable()))
+        );
+    }
+}
