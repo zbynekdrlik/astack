@@ -6,7 +6,7 @@
 //! lane, and the number again. So each lane belongs to one of the two at a time.
 //! Every other word has one program that writes it, which its name here says.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write as _};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use memmap2::{MmapOptions, MmapRaw};
-use tempfile::TempPath;
 
 use super::Door;
 use super::bell::Bell;
@@ -160,16 +159,22 @@ fn options() -> OpenOptions {
 }
 
 /// Beside each file of a door lies an empty one, which the program that made both
-/// keeps locked as long as it lives.
+/// keeps locked as long as it lives. Linux and Wine do not see each other's locks:
+/// a program under Wine must not make its doors in the folder of those of Linux.
 const GUARD: &str = "astack-guard-";
 const DOOR: &str = "astack-door-";
 
 /// The file of a door, which goes with this.
 pub(super) struct Made {
-    door: TempPath,
-    /// In this order: who finds the guard gone has nothing more to clear away.
-    _guard: TempPath,
+    door: PathBuf,
+    guard: PathBuf,
     _lock: File,
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        remove(&self.door, &self.guard);
+    }
 }
 
 impl Deref for Made {
@@ -194,19 +199,22 @@ fn create_in(folder: &Path, size: u64) -> io::Result<Made> {
         .prefix(GUARD)
         .make_in(folder, |path| {
             let file = options().create_new(true).open(path)?;
-            if locks(&file, path) {
-                Ok(file)
-            } else {
+            match locks(&file, path) {
+                Ok(true) => Ok(file),
                 // Then it is tried with another name.
-                Err(io::ErrorKind::AlreadyExists.into())
+                Ok(false) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(error) => {
+                    let _ = std::fs::remove_file(path);
+                    Err(error)
+                }
             }
         })?
         .into_parts();
-    let path = door_of(&guard).ok_or_else(|| io::Error::other("its name"))?;
-    let mut file = options().create_new(true).open(&path)?;
+    let door = door_of(&guard).ok_or_else(|| io::Error::other("its name"))?;
+    let mut file = options().create_new(true).open(&door)?;
     let made = Made {
-        door: TempPath::try_from_path(path)?,
-        _guard: guard,
+        door,
+        guard: guard.keep()?,
         _lock: lock,
     };
     file.write_all(&vec![0; usize::try_from(size).map_err(io::Error::other)?])?;
@@ -215,8 +223,25 @@ fn create_in(folder: &Path, size: u64) -> io::Result<Made> {
 
 /// Locks a guard that was just made. False when somebody else took it for a dead
 /// one's before that, and has cleared it away or is about to.
-fn locks(guard: &File, path: &Path) -> bool {
-    guard.try_lock().is_ok() && path.exists()
+fn locks(guard: &File, path: &Path) -> io::Result<bool> {
+    match guard.try_lock() {
+        Ok(()) => Ok(path.exists()),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Removes the file of a door and then its guard. While the first cannot be
+/// removed, as Windows does not when somebody has it still, the guard stays too,
+/// for the next time.
+fn remove(door: &Path, guard: &Path) {
+    let is_gone = match std::fs::remove_file(door) {
+        Ok(()) => true,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    };
+    if is_gone {
+        let _ = std::fs::remove_file(guard);
+    }
 }
 
 /// The file of the door that is guarded by this one, if it is such a file.
@@ -225,8 +250,8 @@ fn door_of(guard: &Path) -> Option<PathBuf> {
     Some(guard.with_file_name(format!("{DOOR}{name}")))
 }
 
-/// Removes the files of programs that do not live any more. What cannot be
-/// removed stays, for the next time: another user's, or one that is still open.
+/// Removes the files of programs that do not live any more, but for those of other
+/// users.
 fn clear_away(folder: &Path) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let guard = entry.path();
@@ -236,15 +261,8 @@ fn clear_away(folder: &Path) {
         let Ok(lock) = options().open(&guard) else {
             continue;
         };
-        if lock.try_lock().is_err() {
-            continue;
-        }
-        let is_gone = match std::fs::remove_file(door) {
-            Ok(()) => true,
-            Err(error) => error.kind() == io::ErrorKind::NotFound,
-        };
-        if is_gone {
-            let _ = std::fs::remove_file(guard);
+        if lock.try_lock().is_ok() {
+            remove(&door, &guard);
         }
     }
 }
@@ -283,8 +301,8 @@ impl Memory {
     pub(super) fn claim(&self) -> io::Result<bool> {
         match self.file.try_lock() {
             Ok(()) => Ok(true),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
-            Err(std::fs::TryLockError::Error(error)) => Err(error),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(error)) => Err(error),
         }
     }
 
@@ -709,11 +727,14 @@ mod tests {
         let open = || options().open(&path).expect("it is there");
         let (ours, other) = (open(), open());
         other.try_lock().expect("it is free");
-        assert!(!locks(&ours, &path), "another one has it");
+        assert!(
+            !locks(&ours, &path).expect("it is asked"),
+            "another one has it"
+        );
         other.unlock().expect("it was locked");
-        assert!(locks(&ours, &path));
+        assert!(locks(&ours, &path).expect("it is asked"));
         ours.unlock().expect("it was locked");
-        assert!(!locks(&ours, &folder.path().join("gone")));
+        assert!(!locks(&ours, &folder.path().join("gone")).expect("it is asked"));
     }
 
     #[test]

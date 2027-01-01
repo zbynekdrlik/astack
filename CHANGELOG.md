@@ -4,7 +4,7 @@ Each release says here whether the sound of a part changed and what an applicati
 
 ## 0.22.1
 
-- A program that is killed left the file of each of its doors behind, in `/dev/shm` and so in memory, or in the folder for temporary files on Windows. The next `Door::open` of any program of the same user clears them away (#44). Files that 0.22.0 or older left stay until the computer starts again.
+- A program that is killed left the file of each of its doors behind, in `/dev/shm` and so in memory, or in the folder for temporary files on Windows. The next `Door::open` of any program of the same user clears them away (#44). Files that 0.22.0 or older left are not touched: they are gone from `/dev/shm` when the computer starts again, and on Windows they can be deleted by hand (`astack-door-…` in the folder for temporary files).
 
 What to do: nothing.
 
