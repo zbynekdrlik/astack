@@ -17,6 +17,8 @@ No sound changes. New is `astack-graph`, the graph of a mixer (#34), for the hal
 
 `astack-core` has two traits more: `Adjust`, a device that is set by one value (the equaliser, the compressor and the gate have it), and `Beside`, one that computes beside the sound thread. `DirectChain` of `astack-host` is a `Beside`.
 
+`astack-testplug`: `install` finds the plug-in with the newest cargo too, which gives everything it builds a folder of its own (seen with 1.101; 1.98 is not concerned).
+
 What to do: nothing.
 
 ## 0.18.0
