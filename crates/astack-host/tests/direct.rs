@@ -741,6 +741,7 @@ fn a_mistake_is_told_at_once_and_what_a_plug_in_lacks_by_its_keeper() {
     ] {
         assert!(open(&wrong).is_err(), "{wrong:?}");
     }
+    assert!(Door::open_at_once(helper(), &[], &good()).is_err());
     let (_door, keeper) = open(&good()).expect("the door is there");
     let (who, reason) = told(&keeper, not_started);
     assert_eq!(who, None);
@@ -771,7 +772,12 @@ fn a_plug_in_that_never_loads_does_not_keep_its_keeper() {
     // It is in the middle of it then.
     std::thread::sleep(Duration::from_secs(2));
     assert!(keeper.events().next().is_none());
+    // Nobody waits for it meanwhile either.
     let start = Instant::now();
+    for on in [false, true] {
+        keeper.set_plugin_on(0, on).expect("it is kept");
+        assert!(matches!(keeper.save(), Err(HostError::Down)));
+    }
     drop(keeper);
     let took = start.elapsed();
     assert!(took < Duration::from_secs(2), "{took:?}");
@@ -796,4 +802,49 @@ fn a_file_that_never_says_what_is_in_it_does_not_keep_its_keeper() {
     drop(keeper);
     let took = start.elapsed();
     assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// A start may take as long as a plug-in likes, and a mixer's key is pressed then.
+#[test]
+fn a_switch_does_not_wait_for_a_start_and_holds_after_it() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let silent = folder.path().join("silent");
+    let direct = Direct {
+        variables: vec![(astack_testplug::SILENT.into(), (&silent).into())],
+        ..direct(None)
+    };
+    for is_first in [false, true] {
+        let opened = if is_first {
+            std::fs::write(&silent, "").expect("it is a file");
+            Door::open_at_once(helper(), &plugins, &direct)
+        } else {
+            Door::open(helper(), &plugins, &direct)
+        };
+        let (door, keeper) = opened.expect("it opens");
+        let mut chain = DirectChain::enter(&door).expect("nobody is in it");
+        if !is_first {
+            until(&mut chain, 1.0, all(0.5));
+            std::fs::write(&silent, "").expect("it is a file");
+            event(&mut chain, CRASH, 1.0, 0.0, Duration::from_millis(50));
+            until(&mut chain, 1.0, all(1.0));
+        }
+        // It is in the middle of the start then.
+        std::thread::sleep(Duration::from_secs(1));
+        let start = Instant::now();
+        keeper.set_plugin_on(0, false).expect("it is kept");
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        std::fs::remove_file(&silent).expect("it was there");
+        until_told(&keeper, |status| status.process.is_some());
+        // Off for good once the fade is over.
+        for _ in 0..50 {
+            block(&mut chain, 1.0, 0.0, LONG);
+        }
+        for _ in 0..50 {
+            assert!(all(1.0)(&block(&mut chain, 1.0, 0.0, LONG)));
+        }
+        keeper.set_plugin_on(0, true).expect("it is there");
+        until(&mut chain, 1.0, all(0.5));
+    }
 }
