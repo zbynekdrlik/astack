@@ -27,8 +27,9 @@ const SLOW_MS: f64 = 250.0;
 const DEEP: f64 = 0.15;
 const SHALLOW: f64 = 0.08;
 /// The steps a loss of level is counted in. Whole steps add up exactly, so the
-/// gain comes back to exactly one.
-const STEPS: f64 = (1_u64 << 32) as f64;
+/// gain comes back to exactly one. They are so fine that a sound of +150 dB is
+/// held too, and so few that the sums fit up to a rate of 768 kHz.
+const STEPS: f64 = (1_u64 << 44) as f64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
