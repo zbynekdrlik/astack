@@ -130,6 +130,10 @@ jobs:
       - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
         with:
           tool: cargo-llvm-cov@0.9.1
+      # The cache brings tests of older commits along. Their code counted as not
+      # reached: 21 lines that the same commit without them has (#35).
+      - name: Nothing of older commits is measured
+        run: cargo llvm-cov clean --workspace
       - name: Line coverage against the floor
         run: cargo llvm-cov --locked --workspace --exclude astack-host --exclude astack-window --exclude astack-testplug --exclude astack-probe --summary-only --fail-under-lines "$(cat .github/coverage-floor)"
       - name: A display in memory for the windows of plug-ins
