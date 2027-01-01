@@ -1436,7 +1436,7 @@ fn a_feed_in_small_pieces_is_heard_without_a_click() {
 /// What is left of a file after a hole is played to its end, however short it is.
 #[test]
 fn the_rest_of_a_file_does_not_wait_for_more() {
-    for (rest, most) in [(1, 0.0), (480, 0.0), (700, 0.45), (960, 1.0)] {
+    for (rest, most) in [(1, 0.0), (480, 0.0), (700, 220.0 / 480.0), (960, 1.0)] {
         let mut ones = Ones::new();
         ones.feed(1000);
         ones.run(10);
@@ -1446,7 +1446,7 @@ fn the_rest_of_a_file_does_not_wait_for_more() {
         let heard = ones.run(12);
         assert_eq!(ones.counts().0, 1000 + rest as u64);
         let peak = heard.iter().copied().fold(0.0, f64::max);
-        assert!((peak - most).abs() < 0.02, "{rest}: {peak}");
+        assert!((peak - most).abs() < 1e-9, "{rest}: {peak}");
         assert!(ones.step() <= FADE, "{rest}: {}", ones.step());
     }
 }
@@ -1463,7 +1463,7 @@ fn a_player_with_little_room_is_heard() {
         }
         let end = ones.heard.len() - 100 * BLOCK;
         assert!(ones.heard[end..].iter().all(|x| *x == 1.0), "{room}");
-        ones.run(10);
+        ones.run(20);
         assert_eq!(ones.heard.last(), Some(&0.0));
         let fade = (room / 4).min(480) as f64;
         let step = ones.step();
@@ -1486,4 +1486,30 @@ fn what_is_passed_over_does_not_hide_that_something_came() {
     change.change().play(player, from).give().expect("fine");
     ones.run(1);
     assert_eq!(ones.counts().0, from, "more may come");
+}
+
+/// After a hole, however long, it comes in when the next piece will be there
+/// before it has to go out again.
+#[test]
+fn it_comes_in_again_when_it_is_far_enough_ahead() {
+    for (piece, room, pieces) in [
+        (900, 100_000, 3),
+        (960, 100_000, 3),
+        (1000, 100_000, 2),
+        // More than half of the room is enough in any case.
+        (4000, 5000, 1),
+    ] {
+        for hole in [20, 200] {
+            let mut ones = Ones::with_room(room);
+            ones.feed(1000);
+            ones.run(hole);
+            for _ in 1..pieces {
+                ones.feed(piece);
+                let heard = ones.run(5);
+                assert!(heard.iter().all(|x| *x == 0.0), "{piece}, {hole}");
+            }
+            ones.feed(piece);
+            assert!(ones.run(5)[1] > 0.0, "{piece}, {hole}");
+        }
+    }
 }

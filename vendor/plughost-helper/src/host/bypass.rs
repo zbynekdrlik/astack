@@ -11,7 +11,9 @@ impl Host {
     /// blocks, crossfading under a running realtime worker; preparing the chain installs it
     /// otherwise.
     pub(super) fn set_host_bypass(&mut self, slot: usize, enabled: bool) -> Response {
-        if enabled && self.audio_config.is_some() {
+        // What the reader has made is not refused any more.
+        let is_made = self.meanwhile.is_made();
+        if enabled && !is_made && self.audio_config.is_some() {
             let refused = if self.dry_paths[slot].is_none() {
                 Some(HOST_BYPASS_LAYOUT)
             } else if !self.dry_lines[slot] {
@@ -26,7 +28,7 @@ impl Host {
             }
         }
         self.host_bypass[slot] = enabled;
-        if self.audio_config.is_some() && !self.meanwhile.is_made() {
+        if self.audio_config.is_some() && !is_made {
             drop(self.processing.request(Command::HostBypass {
                 slot,
                 enabled,

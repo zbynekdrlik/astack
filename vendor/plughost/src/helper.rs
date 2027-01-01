@@ -500,6 +500,13 @@ impl Helper {
         }
     }
 
+    /// The slots the helper's main thread and its processing thread are calling, or were when it
+    /// died.
+    pub(crate) fn calling(&self) -> [Option<usize>; 2] {
+        let slot = |caller| self.shared.as_ref()?.activity.slot(caller);
+        [slot(Caller::Main), slot(Caller::Processing)]
+    }
+
     /// The slot the helper was calling when it died or stopped responding. The thread serving
     /// the outstanding request is asked first; the other thread may hold up that request, or
     /// crash on its own, as the main thread can between requests. Slots are known only as far as

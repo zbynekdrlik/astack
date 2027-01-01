@@ -11,6 +11,9 @@ use crate::settings::Play;
 
 /// How long it takes to come in and to go out.
 const FADE_MS: f64 = 5.0;
+/// When nothing new came for so long, it is the end of a file, and not a feed in
+/// pieces.
+const PIECES_MS: f64 = 100.0;
 /// How long to wait for room.
 const LOOK: Duration = Duration::from_millis(5);
 
@@ -115,11 +118,17 @@ pub(crate) struct Player {
     gain: Ramp,
     /// How many frames it takes to come in or to go out.
     fade: usize,
+    /// How many there is room for.
+    room: usize,
+    /// [`PIECES_MS`] in frames.
+    pieces: usize,
     /// Frames in the ring that are not played yet, as far as it is known.
     left: usize,
     /// It runs dry: it goes out, and waits until there is enough to come in and go
     /// out again.
     waits: bool,
+    /// The largest piece that came since it waits.
+    piece: usize,
     /// For so many frames nothing new came.
     still: usize,
 }
@@ -127,15 +136,20 @@ pub(crate) struct Player {
 impl Player {
     pub fn new(rate: u32, frames: usize) -> (Self, Feed) {
         let (far, ring) = RingBuffer::new(frames);
-        let fade = samples(FADE_MS, f64::from(rate));
+        // With little room it is never far ahead.
+        let fade = samples(FADE_MS, f64::from(rate)) as usize;
+        let fade = fade.min(frames / 4).max(1);
         let near = Self {
             ring,
             next: 0,
             jumps: 0,
-            gain: Ramp::new(0.0, fade),
-            fade: fade as usize,
+            gain: Ramp::new(0.0, u32::try_from(fade).unwrap_or(u32::MAX)),
+            fade,
+            room: frames,
+            pieces: samples(PIECES_MS, f64::from(rate)) as usize,
             left: 0,
             waits: false,
+            piece: 0,
             still: 0,
         };
         let feed = Feed {
@@ -166,6 +180,10 @@ impl Player {
     /// The last frames there are go out, whether it is the end or a hole: nobody
     /// knows that before the next ones should have come.
     pub fn process(&mut self, play: Play, [left, right]: [&mut [f64]; 2]) -> u64 {
+        let came = self.ring.slots().saturating_sub(self.left);
+        if came > 0 {
+            (self.piece, self.still) = (self.piece.max(came), 0);
+        }
         if self.jumps != play.jumps {
             if self.gain.value() == 0.0 {
                 self.pass_over(play.from.saturating_sub(self.next));
@@ -175,11 +193,7 @@ impl Player {
                 self.jumps = play.jumps;
             }
         }
-        let here = self.ring.slots();
-        if here > self.left {
-            self.still = 0;
-        }
-        self.left = here;
+        self.left = self.ring.slots();
         let mut missing = 0;
         for (left, right) in left.iter_mut().zip(right) {
             // It is there: from here on it is heard, and not before.
@@ -190,11 +204,13 @@ impl Player {
             let is_told = play.on && self.jumps == play.jumps;
             let is_silent = self.gain.value() == 0.0;
             // Nothing more comes: it is what is left of a file.
-            let is_rest = is_silent && self.left > 0 && self.still >= self.fade;
-            if self.left > 2 * self.fade || is_rest {
+            let is_rest = is_silent && self.left > 0 && self.still >= self.pieces;
+            // So much that the next piece comes before it has to go out again.
+            let enough = (2 * self.fade + self.piece).min(self.room / 2);
+            if self.waits && (self.left > enough || is_rest) {
                 self.waits = false;
-            } else if self.left <= self.fade {
-                self.waits = true;
+            } else if !self.waits && self.left <= self.fade && !is_rest {
+                (self.waits, self.piece) = (true, 0);
             }
             self.still = self.still.saturating_add(1);
             let is_heard = is_told && !self.waits && self.left > self.fade;

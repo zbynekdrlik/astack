@@ -259,10 +259,10 @@ impl Keeper {
     /// other plug-ins are closed: the menus a plug-in opens do not say whose
     /// they are. A process started again has its windows closed.
     ///
-    /// The chain is looked after meanwhile, and a plug-in of it can be switched
+    /// A process that ends or hangs meanwhile is noticed, and a plug-in can be switched
     /// on and off ([`set_plugin_on`](Self::set_plugin_on)); with a rack
     /// ([`Home::Rack`](crate::Home::Rack)) that waits for the window. Everything
-    /// else that is asked for waits. A window that is not there after ten seconds
+    /// else waits, also a new delay that a plug-in announces. A window that is not there after ten seconds
     /// counts as a hang: the process is ended and started again.
     ///
     /// # Errors
@@ -371,7 +371,9 @@ impl Keeper {
     /// Ends the plug-ins' process, as dropping the keeper does, for whoever
     /// shares it: a thread that waits in [`open_window`](Self::open_window) or
     /// for a start comes back with [`HostError::Down`]. Nothing starts the
-    /// process again. It does not wait for the end; dropping the keeper does.
+    /// process again. It does not wait for the end; dropping the keeper does. Only
+    /// a plug-in that hangs while it is asked for something else, as its settings,
+    /// keeps both for up to ten seconds.
     pub fn end(&self) {
         let mut start = lock(&self.start);
         start.ending = true;
@@ -406,6 +408,12 @@ struct Opening {
     answer: Answer<Opened>,
     /// What else the keeper was asked for, which needs that thread.
     later: Vec<Command>,
+}
+
+/// Whether a process that ended while a window opened was in two plug-ins: the one
+/// with the window and the one that computed. Nobody knows which of them it was.
+fn differ(calling: [Option<usize>; 2]) -> bool {
+    matches!(calling, [Some(window), Some(sound)] if window != sound)
 }
 
 /// The keeper's thread.
@@ -780,12 +788,17 @@ impl Watch {
         let announced = status.latency_changed && now >= self.quiet;
 
         if self.chain.inner.helper_monitor().exit_status().is_some() {
-            let (plugin, reason) = self.last_words();
+            let (plugin, reason) = if self.opening.is_some() && differ(self.chain.inner.calling()) {
+                (None, "its process ended while a window opened".into())
+            } else {
+                self.last_words()
+            };
             self.fail(Failure::Crashed, plugin, reason);
         } else if self.stuck >= HANG {
             // It would keep a processor busy for ever.
             self.chain.inner.canceller().cancel();
-            let (plugin, _) = self.last_words();
+            let [_, sound] = self.chain.inner.calling();
+            let plugin = self.plugin(sound).or_else(|| self.last_words().0);
             let reason = format!("no answer for {} s", HANG.as_secs());
             self.fail(Failure::Hung, plugin, reason);
         } else if unusable > self.unusable {

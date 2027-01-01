@@ -161,6 +161,7 @@ fn work(
                     }
                 }
                 Ok(Work::Observe(slot, timing)) => pipeline.changes.observe(slot, timing),
+                Ok(Work::Switch(slot, enabled)) => pipeline.host_bypass.set(slot, enabled, true),
                 // The application does not send blocks while its endpoint runs.
                 Ok(Work::Block { .. }) => {
                     let failure =

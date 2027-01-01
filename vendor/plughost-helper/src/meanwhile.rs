@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use plughost_core::ipc::Request;
 
-use crate::process::{Command, Processing};
+use crate::process::Processing;
 
 pub(crate) struct Meanwhile {
     processing: Arc<Processing>,
@@ -55,11 +55,7 @@ impl Meanwhile {
         if state.editors > 0 && can {
             state.made += 1;
             drop(state);
-            drop(self.processing.request(Command::HostBypass {
-                slot,
-                enabled,
-                ramp: true,
-            }));
+            self.processing.switch(slot, enabled);
         }
     }
 

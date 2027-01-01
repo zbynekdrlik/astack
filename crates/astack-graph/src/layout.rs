@@ -209,7 +209,8 @@ impl Layout {
 
     /// A strip that plays what is fed to it, with room for `frames` ahead. It goes
     /// out over the last 5 ms there are, so that a feed that breaks off is no click:
-    /// whoever feeds it stays further ahead than that.
+    /// whoever feeds it stays further ahead than that. With room for less than 20 ms
+    /// it goes out over a quarter of it.
     pub fn player(&mut self, frames: usize) -> (StripId, Feed) {
         let (player, feed) = Player::new(self.rate, frames);
         (self.strip(Begin::Player(player)), feed)

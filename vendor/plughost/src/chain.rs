@@ -1122,6 +1122,14 @@ impl Chain {
         self.noted(result)
     }
 
+    /// The plugins that the helper's main thread and its processing thread are in, or were in
+    /// when it ended. An error names one of them, the main thread's first, which is at an editor
+    /// for as long as that opens.
+    #[must_use]
+    pub fn calling(&self) -> [Option<usize>; 2] {
+        self.helper.calling()
+    }
+
     /// The next answer to what [`Chain::ask`] asked for, if it came.
     ///
     /// # Errors

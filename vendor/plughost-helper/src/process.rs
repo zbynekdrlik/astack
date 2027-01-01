@@ -90,6 +90,8 @@ pub(crate) enum Work {
     },
     /// A slot's timing the main thread read, for the application's changes.
     Observe(usize, PluginTiming),
+    /// A switch of a slot's host bypass that nobody waits for.
+    Switch(usize, bool),
     /// A change the main thread waits for; it gets the command back.
     Command(Command),
 }
@@ -407,6 +409,15 @@ impl Processing {
         }
     }
 
+    /// Switches a slot's host bypass between blocks and does not wait for it: the main thread
+    /// may wait for a command of its own, and must go on with its messages meanwhile.
+    pub(crate) fn switch(&self, slot: usize, enabled: bool) {
+        if self.work.send(Work::Switch(slot, enabled)).is_err() {
+            crate::lifetime::disconnected();
+        }
+        self.ring();
+    }
+
     /// Records a slot's timing without waiting, and wakes a realtime worker to take it, so that
     /// observations do not fill the queue while no callback submits. A full queue skips it: the
     /// next idle tick reads the timing again.
@@ -452,6 +463,7 @@ fn serve(
                 }
             }
             Work::Observe(slot, timing) => pipeline.changes.observe(slot, timing),
+            Work::Switch(slot, enabled) => pipeline.host_bypass.set(slot, enabled, false),
             Work::Command(mut command) => {
                 pipeline.apply(&mut command);
                 let connected = if matches!(command, Command::Realtime(realtime::Realtime::Start)) {
