@@ -172,6 +172,9 @@ pub enum HostError {
     NoKey { name: String },
     #[error("the plug-ins do not run just now")]
     Down,
+    /// Their sound goes on.
+    #[error("the plug-ins do not answer just now, as while one of them has a dialog open")]
+    Busy,
     #[error("{name} opened no window that this program knows of")]
     NoWindow { name: String },
 }

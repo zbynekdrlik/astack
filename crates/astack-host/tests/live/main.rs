@@ -84,6 +84,8 @@ in_both_homes! {
     #[cfg(windows)]
     a_plug_in_and_its_window_know_nothing_of_a_scaled_screen,
     #[cfg(windows)]
+    a_dialog_of_a_plug_in_leaves_the_sound_alone,
+    #[cfg(windows)]
     the_process_runs_where_it_is_told_after_a_crash_too,
     #[cfg(windows)]
     plug_ins_with_a_priority_stay_behind_the_sound,
@@ -729,6 +731,52 @@ fn the_process_runs_where_it_is_told_after_a_crash_too(home: &Home) {
     let second = run.keeper().status().process.expect("it runs again");
     assert_ne!(first, second);
     assert_eq!(runs_where(second), "1 BelowNormal");
+}
+
+/// Somebody left the window of a plug-in to choose a file open, and the program
+/// saves, and closes the plug-in's window.
+#[cfg(windows)]
+fn a_dialog_of_a_plug_in_leaves_the_sound_alone(home: &Home) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let dialog = folder.path().join("dialog");
+    let variables = [
+        (astack_testplug::WINDOW.into(), "1".into()),
+        (astack_testplug::DIALOG.into(), (&dialog).into()),
+    ];
+    let setting = Setting {
+        variables: variables.into(),
+        ..setting(home)
+    };
+    let mut run = Run::open_as(&setting, &[QUARTER]);
+    let window = run.keeper().open_window(0).expect("it has a window");
+    run.until_plugins();
+    let process = run.keeper().status().process;
+
+    std::fs::write(&dialog, "").expect("it is a file");
+    let start = Instant::now();
+    while run.keeper().has_window() != Err(HostError::Busy) {
+        assert!(start.elapsed() < LONGEST_WAIT, "it has no dialog");
+    }
+    assert!(!window.menus().expect("it is there").is_empty());
+    assert_eq!(run.keeper().save(), Err(HostError::Busy));
+    for on in [false, true] {
+        assert_eq!(run.keeper().set_plugin_on(0, on), Ok(()));
+    }
+    assert_eq!(run.keeper().close_window(0), Ok(()));
+    run.until_plugins();
+
+    std::fs::remove_file(&dialog).expect("it was there");
+    let has_window = loop {
+        match run.keeper().has_window() {
+            Err(HostError::Busy) if start.elapsed() < 2 * LONGEST_WAIT => {}
+            answer => break answer,
+        }
+    };
+    assert_eq!(has_window, Ok(false));
+    assert!(run.keeper().save().is_ok());
+    run.until_plugins();
+    assert_eq!(run.keeper().status().process, process);
+    assert!(run.failures().is_empty(), "{:?}", run.events);
 }
 
 /// The highest priority among the threads of `process`.

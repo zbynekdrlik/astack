@@ -1047,10 +1047,12 @@ fn a_keeper_is_ended_while_a_window_opens() {
     assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
+/// The engineer hears the microphone all the time, and is told what does not go.
 #[test]
-fn a_window_that_never_comes_has_its_process_ended() {
+fn a_window_that_never_comes_leaves_the_plug_ins_playing() {
     let mut own = opens();
     let (keeper, chain) = (&own.keeper, &mut own.chain);
+    let process = keeper.status().process;
     std::thread::scope(|scope| {
         let opened = scope.spawn(|| {
             let start = Instant::now();
@@ -1061,27 +1063,83 @@ fn a_window_that_never_comes_has_its_process_ended() {
         let saved = scope.spawn(|| keeper.save().map(|_| ()));
         while !opened.is_finished() {
             let heard = block(chain, 1.0, 0.0, LONG);
-            // The plug-ins play on until then.
-            assert!(all(0.125)(&heard) || heard[0] > 0.125, "{:?}", &heard[..4]);
+            assert!(all(0.125)(&heard), "{:?}", &heard[..4]);
             std::thread::sleep(Duration::from_millis(1));
         }
         let (opened, took) = opened.join().expect("it comes back");
-        assert!(matches!(opened, Err(HostError::Down)), "{opened:?}");
+        assert!(matches!(opened, Err(HostError::Busy)), "{opened:?}");
         assert!((10..14).contains(&took.as_secs()), "{took:?}");
         let saved = saved.join().expect("it comes back");
-        assert!(matches!(saved, Err(HostError::Down)), "{saved:?}");
-        let reason = told(keeper, |event| match event {
-            Event::Failed {
-                how: Failure::Hung,
-                plugin,
-                reason,
-                ..
-            } => Some((plugin, reason)),
-            _ => None,
-        });
-        assert!(reason.0.is_some());
-        assert_eq!(reason.1, "no window after 10 s");
-        std::fs::remove_file(&own.opening).expect("it was there");
-        until(chain, 1.0, all(0.125));
+        assert!(matches!(saved, Err(HostError::Busy)), "{saved:?}");
     });
+    // Each question is answered at once from now on, and none of them harms.
+    let start = Instant::now();
+    assert!(matches!(keeper.save(), Err(HostError::Busy)));
+    assert!(matches!(keeper.has_window(), Err(HostError::Busy)));
+    assert!(matches!(keeper.open_window(0), Err(HostError::Busy)));
+    assert!(matches!(keeper.knobs(0), Err(HostError::Busy)));
+    assert!(matches!(keeper.words(0, 0, 0.5), Err(HostError::Busy)));
+    assert!(matches!(keeper.turn(0, 0, 0.5), Err(HostError::Busy)));
+    keeper.close_window(1).expect("there is none");
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    // A switch does not need the one who is busy.
+    keeper.set_plugin_on(1, false).expect("it is there");
+    until(chain, 1.0, all(0.5));
+    keeper.set_plugin_on(1, true).expect("it is there");
+    until(chain, 1.0, all(0.125));
+
+    std::fs::remove_file(&own.opening).expect("it was there");
+    until_free(keeper, |keeper| keeper.save().map(|states| states.len()), 2);
+    // Nobody waits for the window any more, so it is not left open.
+    until_free(keeper, Keeper::has_window, false);
+    assert!(all(0.125)(&block(chain, 1.0, 0.0, LONG)));
+    assert_eq!(keeper.status().process, process);
+    let events: Vec<_> = keeper.events().collect();
+    let failed = |event: &Event| matches!(event, Event::Failed { .. });
+    assert!(!events.iter().any(failed), "{events:?}");
+}
+
+/// Asks until there is an answer, which is to be `wanted`.
+fn until_free<T: PartialEq + std::fmt::Debug>(
+    keeper: &Keeper,
+    ask: impl Fn(&Keeper) -> Result<T, HostError>,
+    wanted: T,
+) {
+    let start = Instant::now();
+    loop {
+        match ask(keeper) {
+            Ok(answer) => return assert_eq!(answer, wanted),
+            Err(HostError::Busy) if start.elapsed() < LONG => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("after {:?}: {error}", start.elapsed()),
+        }
+    }
+}
+
+/// The plug-ins got no sound any more when they were too late, and only the
+/// thread that is busy could have them begin again.
+#[test]
+fn a_chain_without_sound_does_not_wait_for_a_window() {
+    let mut own = opens();
+    let (keeper, chain) = (&own.keeper, &mut own.chain);
+    std::thread::scope(|scope| {
+        let opened = scope.spawn(|| keeper.open_window(0).map(|_| ()));
+        let opened = opened.join().expect("it comes back");
+        assert!(matches!(opened, Err(HostError::Busy)), "{opened:?}");
+    });
+    // So many blocks wait that one of them finds no place.
+    event(chain, stall(900), 1.0, 0.0, Duration::from_millis(1));
+    for _ in 0..1000 {
+        block(chain, 1.0, 0.0, Duration::ZERO);
+    }
+    // The window still does not come.
+    let how = told(keeper, |event| match event {
+        Event::Failed { how, .. } => Some(how),
+        _ => None,
+    });
+    assert_eq!(how, Failure::Hung);
+    until(chain, 1.0, all(0.125));
+    assert!(own.opening.exists());
 }

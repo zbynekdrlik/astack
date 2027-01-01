@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_void};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use vst3::Class;
@@ -22,9 +23,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetMessagePos,
-    GetWindowLongPtrW, RegisterClassW, SetWindowLongPtrW, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WNDCLASSW, WS_CHILD, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GW_ENABLEDPOPUP, GWLP_USERDATA,
+    GetAncestor, GetMessagePos, GetWindow, GetWindowLongPtrW, MB_OK, MessageBoxW, PostMessageW,
+    RegisterClassW, SetTimer, SetWindowLongPtrW, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -95,7 +97,12 @@ impl IPlugViewTrait for View {
                 gain: self.gain.clone(),
                 held: Cell::new(false),
                 inside: Cell::new(false),
+                dialog: std::env::var_os(crate::DIALOG).map(PathBuf::from),
+                has_dialog: Cell::new(false),
             });
+            if slider.dialog.is_some() {
+                SetTimer(Some(window), 1, 20, None);
+            }
             SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(slider) as isize);
             *lock(&self.window) = Some(window.0 as usize);
         }
@@ -161,6 +168,9 @@ struct Slider {
     gain: Gain,
     held: Cell<bool>,
     inside: Cell<bool>,
+    /// As long as this file is there, a dialog is open.
+    dialog: Option<PathBuf>,
+    has_dialog: Cell<bool>,
 }
 
 fn place(value: isize) -> POINT {
@@ -208,9 +218,28 @@ impl Slider {
         }
     }
 
+    /// Comes back when the dialog is closed, as its thread runs all windows from
+    /// in there: also the clock that sees the file go.
+    fn dialog(&self, window: HWND) {
+        let wanted = self.dialog.as_ref().is_some_and(|file| file.exists());
+        // SAFETY: plain calls; the texts end with a zero.
+        unsafe {
+            if wanted && !self.has_dialog.replace(true) {
+                MessageBoxW(Some(window), w!("?"), w!("astack-testplug"), MB_OK);
+                self.has_dialog.set(false);
+            } else if !wanted
+                && self.has_dialog.get()
+                && let Ok(dialog) = GetWindow(GetAncestor(window, GA_ROOT), GW_ENABLEDPOPUP)
+            {
+                let _ = PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
     fn message(&self, window: HWND, kind: u32, first: usize, second: isize) -> bool {
         match kind {
             WM_PAINT => self.paint(window),
+            WM_TIMER => self.dialog(window),
             WM_LBUTTONDOWN => {
                 self.held.set(true);
                 self.put(window, place(second).x);
