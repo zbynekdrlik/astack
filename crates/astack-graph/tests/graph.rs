@@ -287,9 +287,9 @@ fn a_bus_waits_for_the_end_of_a_strip() {
     let mut rig = rig(layout);
     rig.open(&[hand, sum]);
     let begin = rig.time;
-    let count = move |time: u64| (time - begin) as f64;
+    let count = move |time: u64| (time - begin) as f64 / 1024.0;
     let heard = rig.run(&[(hand, &count)], output, 4);
-    let due: Vec<f64> = (0..4 * BLOCK).map(|at| at as f64).collect();
+    let due: Vec<f64> = (0..4 * BLOCK).map(|at| at as f64 / 1024.0).collect();
     assert_eq!(heard, due);
 }
 
