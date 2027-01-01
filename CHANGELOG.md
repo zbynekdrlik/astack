@@ -5,6 +5,12 @@ Each release says here whether the sound of a part changed and what an applicati
 ## 0.24.0
 
 - On a Windows without its service for sound (MMCSS), a priority given in `Room` holds for the plug-ins of a `LiveChain` again (#52). Since 0.20.0 they were time critical there whatever it said, and so took turns with the application's own sound threads. Without a priority in `Room`, and in a `DirectChain` always, they still are time critical.
+- A plug-in with a dialog open, as to choose a file, is not taken for one that hangs any more (#51). Such a dialog keeps the thread of the plug-ins that everybody asks, and ten seconds after the next question their process was ended, one second after a plug-in was switched. Now the sound goes on and the question fails with the new `HostError::Busy`, after a second at first and at once while the dialog is still there. That holds for `save`, `knobs`, `words`, `turn`, `has_window` and `open_window`. `close_window` takes the window off the screen at once and closes it after the dialog, and `set_plugin_on` is heard at once.
+- A window that is not there ten seconds after `open_window` does not end the process either. The call fails with `HostError::Busy`, and the window is closed when it comes.
+- The process is still ended when the sound stops, and when the plug-ins were too late, had to begin again and do not listen for that.
+- `astack_window::Window::close` asks a window to close, from any program.
+
+What to do: who matches every `HostError` adds `Busy`: ask again later, and tell the person that a dialog may be open.
 
 ## 0.23.0
 

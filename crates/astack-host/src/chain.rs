@@ -199,7 +199,10 @@ impl HostError {
 
 impl From<plughost::Error> for HostError {
     fn from(error: plughost::Error) -> Self {
-        Self::Plugin(whole(&error))
+        match error {
+            plughost::Error::Busy => Self::Busy,
+            error => Self::Plugin(whole(&error)),
+        }
     }
 }
 

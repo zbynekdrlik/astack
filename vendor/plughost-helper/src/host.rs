@@ -48,7 +48,7 @@ pub(crate) struct Host {
     responder: crate::Responder,
     editors: Vec<Option<EditorWindow>>,
     processing: Arc<Processing>,
-    /// What the reader of the requests does while this thread is at an editor.
+    /// What the reader of the requests does without this thread.
     meanwhile: Arc<Meanwhile>,
     /// The slots the processing thread was given room for, which a batch of its timing changes
     /// holds.
@@ -141,9 +141,7 @@ impl Host {
                     | Request::SetHostBypass { .. }
                     | Request::Reset
             );
-        let is_editor = Meanwhile::is_editor(&request);
         let response = self.dispatch(request);
-        self.meanwhile.done(is_editor);
         #[cfg(target_os = "macos")]
         self.publish_remote();
         self.collect_parameter_events();

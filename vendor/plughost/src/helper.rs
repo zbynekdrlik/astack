@@ -49,6 +49,10 @@ pub(crate) struct Helper {
     /// A remote-mode helper, which sends progress for any request while its main thread is in a
     /// nested loop that runs.
     remote: bool,
+    /// Answers that nobody waits for any more. They still come, before all others.
+    late: usize,
+    /// Whether an answer that does not come in time leaves the helper as it is.
+    patient: bool,
 }
 
 struct Shared {
@@ -218,6 +222,8 @@ impl Helper {
             processing: false,
             end_reported: false,
             remote: matches!(mode, Mode::Remote),
+            late: 0,
+            patient: false,
         };
         let error = match helper.message_controlled(START_TIMEOUT, cancelled)? {
             Some(message) => match greeting(message, token) {
@@ -238,6 +244,9 @@ impl Helper {
         timeout: Duration,
     ) -> Result<Response, Error> {
         self.check_request(&request)?;
+        if !self.caught_up(timeout)? {
+            return Err(self.out_of_time());
+        }
         // Only the requests that go through the slots one at a time report progress.
         let progresses =
             self.remote || matches!(request, Request::Load { .. } | Request::PrepareAudio { .. });
@@ -266,6 +275,42 @@ impl Helper {
         Ok(())
     }
 
+    pub(crate) fn set_patient(&mut self, patient: bool) {
+        self.patient = patient;
+    }
+
+    /// Takes the late answers within `timeout`, and returns whether none is left.
+    pub(crate) fn caught_up(&mut self, timeout: Duration) -> Result<bool, Error> {
+        let started = Instant::now();
+        while self.late > 0 {
+            match (self.transport).receive(timeout.saturating_sub(started.elapsed())) {
+                Ok(Ok(Incoming::Response(Response::Progress))) => {}
+                Ok(Ok(Incoming::Response(_))) => self.late -= 1,
+                Ok(_) => {
+                    self.kill(FailureKind::Protocol);
+                    return Err(Error::Protocol);
+                }
+                Err(Stopped::TimedOut) => return Ok(false),
+                Err(Stopped::Closed) => return Err(self.ended()),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Sends a request whose reply nobody wants to know.
+    pub(crate) fn tell(&mut self, request: Request<'_>, timeout: Duration) -> Result<(), Error> {
+        self.ask(request, timeout)?;
+        self.late += 1;
+        Ok(())
+    }
+
+    fn out_of_time(&mut self) -> Error {
+        if self.patient {
+            return Error::Busy;
+        }
+        self.timed_out()
+    }
+
     /// Sends a request and does not wait for its reply, which [`Helper::answer`] has.
     pub(crate) fn ask(&mut self, request: Request<'_>, timeout: Duration) -> Result<(), Error> {
         self.check_request(&request)?;
@@ -274,6 +319,9 @@ impl Helper {
 
     /// The reply to the first request of [`Helper::ask`] that has none yet, if it came.
     pub(crate) fn answer(&mut self) -> Result<Option<Response>, Error> {
+        if !self.caught_up(Duration::from_millis(1))? {
+            return Ok(None);
+        }
         match self.transport.receive(Duration::from_millis(1)) {
             Ok(Ok(Incoming::Response(Response::Progress))) | Err(Stopped::TimedOut) => Ok(None),
             Ok(Ok(Incoming::Response(response))) => self.settled(response).map(Some),
@@ -559,7 +607,10 @@ impl Helper {
     fn message(&mut self, timeout: Duration) -> Result<Incoming, Error> {
         match self.transport.receive(timeout) {
             Ok(Ok(message)) => Ok(message),
-            Err(Stopped::TimedOut) => Err(self.timed_out()),
+            Err(Stopped::TimedOut) => {
+                self.late += usize::from(self.patient);
+                Err(self.out_of_time())
+            }
             Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {
                 self.kill(FailureKind::Protocol);
                 Err(Error::Protocol)

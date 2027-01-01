@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClientRect,
     GetForegroundWindow, GetGUIThreadInfo, GetPropW, GetWindowLongW, GetWindowRect,
     GetWindowThreadProcessId, HWND_BOTTOM, IsIconic, IsWindowVisible, PostMessageW,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_CAPTION,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CLOSE, WS_CAPTION,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, w};
@@ -50,6 +50,12 @@ pub(crate) fn to_the_back(window: Window) -> Result<(), WindowError> {
     let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
     // SAFETY: a plain call; without waiting for the window's own thread.
     unsafe { SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0, how) }.map_err(refused)
+}
+
+pub(crate) fn close(window: Window) -> Result<(), WindowError> {
+    let (window, _) = found(window)?;
+    // SAFETY: a plain call, which does not wait for the window's own thread.
+    unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(refused)
 }
 
 pub(crate) fn worked_here(window: Window) -> Result<Option<Duration>, WindowError> {
