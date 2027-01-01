@@ -4,5 +4,6 @@
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     let folder = std::env::var("OUT_DIR").unwrap_or_default();
+    println!("cargo::rustc-env=ASTACK_TESTPLUG_FOLDER={folder}");
     println!("cargo::rustc-env=ASTACK_TESTPLUG_BUILD=astack-testplug built in {folder}");
 }

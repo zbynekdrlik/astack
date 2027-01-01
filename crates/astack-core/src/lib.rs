@@ -25,7 +25,7 @@ pub mod setting;
 mod true_peak;
 
 pub use ahead::Ahead;
-pub use insert::Insert;
+pub use insert::{Adjust, Beside, Insert};
 pub use moment::{Choice, is_due};
 pub use setting::SettingError;
 pub use true_peak::TruePeak;

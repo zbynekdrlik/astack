@@ -175,6 +175,9 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           CARGO_INCREMENTAL: 1
+          # A mutant may fill a list without end: then its test fails, and not the
+          # whole computer.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --data=1073741824
         run: |
           set -euo pipefail
           git diff "origin/$GITHUB_BASE_REF...HEAD" -- '*.rs' ':!vendor' > "$RUNNER_TEMP/pr.diff"

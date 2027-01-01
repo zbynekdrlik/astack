@@ -139,11 +139,16 @@ const BUILD: &str = env!("ASTACK_TESTPLUG_BUILD");
 fn library() -> io::Result<PathBuf> {
     let program = std::env::current_exe()?;
     // The programs of tests are where the libraries are, those of examples are
-    // beside that folder.
-    let folders = [
+    // beside that folder. A newer cargo (1.101) gives everything it builds
+    // a folder of its own, beside that of the build script.
+    let mut folders = vec![
         program.with_file_name(""),
         program.with_file_name("..").join("deps"),
     ];
+    let builds = Path::new(env!("ASTACK_TESTPLUG_FOLDER")).ancestors().nth(2);
+    if let Some(builds) = builds.and_then(|builds| builds.read_dir().ok()) {
+        folders.extend(builds.flatten().map(|build| build.path().join("out")));
+    }
     let prefix = format!("{}astack_testplug", std::env::consts::DLL_PREFIX);
     let is_named = |path: &Path| {
         let name = path.file_name().and_then(|name| name.to_str());
@@ -163,8 +168,8 @@ fn library() -> io::Result<PathBuf> {
         places.any(|place| place == BUILD.as_bytes())
     };
     named.into_iter().rev().find(is_own).ok_or_else(|| {
-        let folders = folders.map(|folder| folder.display().to_string());
-        let error = format!("no {prefix} of this build in {}", folders.join(" or "));
+        let folders: Vec<_> = folders.iter().map(|folder| folder.display()).collect();
+        let error = format!("no {prefix} of this build in {folders:?}");
         io::Error::new(io::ErrorKind::NotFound, error)
     })
 }

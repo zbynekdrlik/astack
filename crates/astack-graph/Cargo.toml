@@ -1,0 +1,28 @@
+[package]
+name = "astack-graph"
+description = "The graph of a mixer: strips with trim, devices, pan, fader and mute, and outputs that take their sound at a named place"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-core.workspace = true
+astack-delay = { path = "../astack-delay" }
+astack-dynamics = { path = "../astack-dynamics" }
+astack-pan = { path = "../astack-pan" }
+hound = "3.5"
+rtrb = "0.4"
+thiserror = "2"
+triple_buffer = "9"
+
+[dev-dependencies]
+assert_no_alloc.workspace = true
+astack-eq = { path = "../astack-eq" }
+tempfile = "3"

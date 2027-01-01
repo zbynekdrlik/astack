@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use astack_core::Beside;
+
 use super::Door;
 use super::memory::{ALWAYS, Back, Keeps, Memory, Sound};
 use crate::chain::HostError;
@@ -306,6 +308,24 @@ impl Patience {
     }
 }
 
+impl Beside for DirectChain {
+    fn latency(&self) -> usize {
+        Self::latency(self)
+    }
+
+    fn hand(&mut self, sound: [&[f64]; 2], key: [&[f64]; 2]) {
+        Self::hand(self, sound, key);
+    }
+
+    fn take(&mut self, heard: [&mut [f64]; 2], until: Instant) {
+        Self::take(self, heard, until);
+    }
+
+    fn restart(&mut self) {
+        Self::restart(self);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::memory::{self, Plugins};
@@ -539,6 +559,24 @@ mod tests {
             rig.hand(FRAMES);
             assert_eq!(rig.take(FRAMES, Duration::ZERO), [0.0; FRAMES]);
         }
+    }
+
+    /// A mixer knows it only as something that computes beside the sound thread.
+    #[test]
+    fn a_mixer_hands_to_it_and_takes_from_it() {
+        fn block(chain: &mut impl Beside, sound: f64) -> f64 {
+            chain.hand([&[sound; FRAMES]; 2], [&[]; 2]);
+            let mut heard = [[9.0; FRAMES]; 2];
+            let [left, right] = &mut heard;
+            chain.take([left, right], Instant::now());
+            heard[1][FRAMES - 1]
+        }
+        let mut rig = Rig::new(FRAMES as u64);
+        assert_eq!(Beside::latency(&rig.chain), FRAMES);
+        assert_eq!(block(&mut rig.chain, 0.5), 0.0);
+        assert_eq!(block(&mut rig.chain, 0.5), 0.5);
+        Beside::restart(&mut rig.chain);
+        assert_eq!(block(&mut rig.chain, 0.5), 0.0, "nothing of before");
     }
 
     /// Plug-ins that hang have all lanes full of what they never did.
