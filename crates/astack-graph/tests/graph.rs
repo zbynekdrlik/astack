@@ -1221,9 +1221,11 @@ fn a_player_waits_for_its_first_frame() {
         (rig.control.dry(player), rig.control.played(player)),
         (0, 0)
     );
+    assert_eq!(feed.room(), 1000);
     for _ in 0..999 {
         feed.write([1.0; 2]);
     }
+    assert_eq!(feed.room(), 1);
     let heard = rig.run(&[], output, 5);
     assert!(heard[0] < 0.01 && heard[490] == 1.0, "it comes in");
 }
