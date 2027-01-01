@@ -34,6 +34,10 @@ pub struct DirectArgs {
     /// plug-in of the first chain
     #[arg(long, value_name = "CHAIN.PLUGIN", value_parser = key)]
     key: Vec<(usize, usize)>,
+    /// The processors of a chain, as `8,9`: given once it is for all of them, else
+    /// once for each chain in their order. On Windows
+    #[arg(long, value_name = "NUMBERS", value_parser = processors)]
+    processors: Vec<Room>,
     /// So many threads that compute without end beside it, as on a computer that
     /// has much to do
     #[arg(long, default_value_t = 0)]
@@ -50,10 +54,20 @@ fn key(text: &str) -> Result<(usize, usize), String> {
     found.ok_or_else(|| "it is written as 1.0".into())
 }
 
+fn processors(text: &str) -> Result<Room, String> {
+    let numbers: Result<Vec<u32>, _> = text.split(',').map(str::parse).collect();
+    let numbers = numbers.map_err(|_| "they are written as 8,9")?;
+    Room::new(Some(&numbers), None).map_err(|error| error.to_string())
+}
+
 pub fn run(args: &DirectArgs) -> Result<(), Box<dyn Error>> {
     let given = live::chains(&args.plugins)?;
     if let Some((chain, _)) = args.key.iter().find(|(chain, _)| *chain >= given.len()) {
         return Err(format!("there is no chain {}", chain + 1).into());
+    }
+    let rooms = args.processors.len();
+    if rooms > 1 && rooms != given.len() {
+        return Err(format!("{rooms} times processors for {} chains", given.len()).into());
     }
     let (mut chains, mut keepers) = (Vec::new(), Vec::new());
     for (place, plugins) in given.iter().enumerate() {
@@ -90,11 +104,12 @@ fn open(
     plugins: &[Plugin],
 ) -> Result<(DirectChain, Keeper), Box<dyn Error>> {
     let key = args.key.iter().find(|(chain, _)| *chain == place);
+    let room = args.processors.get(place).or(args.processors.first());
     let direct = Direct {
         rate: args.rate,
         frames: args.frames,
         key: key.map(|(_, plugin)| *plugin),
-        room: Room::default(),
+        room: room.cloned().unwrap_or_default(),
         variables: Vec::new(),
     };
     let (door, keeper) = Door::open(&std::env::current_exe()?, plugins, &direct)?;

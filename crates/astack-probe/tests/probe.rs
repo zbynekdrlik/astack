@@ -375,4 +375,7 @@ fn chains_that_add_no_delay_are_measured() {
     }
     let said = failure(&["direct", plugin, "--key", "2.0"]);
     assert!(said.contains("there is no chain 2"), "{said}");
+    let given = ["--processors", "0", "--processors", "1"];
+    let said = failure(&[&["direct", plugin], &given[..]].concat());
+    assert!(said.contains("2 times processors for 1 chains"), "{said}");
 }
