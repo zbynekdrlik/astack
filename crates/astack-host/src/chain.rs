@@ -22,6 +22,15 @@ pub struct Plugin {
     pub state: Option<SavedState>,
 }
 
+/// What is particular about some of a chain's plug-ins, by their places in it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Places<'a> {
+    /// The one that gets a second input.
+    pub(crate) key: Option<usize>,
+    /// Those that are switched off.
+    pub(crate) off: &'a [usize],
+}
+
 /// The sound a chain is loaded for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sound {
@@ -114,6 +123,10 @@ pub enum HostError {
 impl HostError {
     pub(crate) fn thread(error: impl std::fmt::Display) -> Self {
         Self::Thread(error.to_string())
+    }
+
+    pub(crate) fn no_place(place: usize) -> Self {
+        Self::Plugin(format!("there is none at {place}"))
     }
 
     pub(crate) fn door(problem: impl std::fmt::Display) -> Self {
@@ -234,16 +247,16 @@ impl Chain {
     ) -> Result<Self, HostError> {
         let mut options = SpawnOptions::new(HostIdentity::default(), Timeouts::default());
         options.environment = variables;
-        Self::spawn(application, plugins, sound, None, &options)
+        Self::spawn(application, plugins, sound, Places::default(), &options)
     }
 
     /// [`open_with`](Self::open_with), with the `options` of the start, and where
-    /// the plug-ins' process runs. The plug-in at `key` gets a second input.
+    /// the plug-ins' process runs.
     pub(crate) fn start(
         application: &Path,
         plugins: &[Plugin],
         sound: Sound,
-        key: Option<usize>,
+        places: Places<'_>,
         mut options: SpawnOptions,
         room: &Room,
         variables: &[(OsString, OsString)],
@@ -253,27 +266,30 @@ impl Chain {
             let told = (room::VARIABLE.into(), room.to_variable().into());
             options.environment.push(told);
         }
-        Self::spawn(application, plugins, sound, key, &options)
+        Self::spawn(application, plugins, sound, places, &options)
     }
 
     fn spawn(
         application: &Path,
         plugins: &[Plugin],
         sound: Sound,
-        key: Option<usize>,
+        places: Places<'_>,
         options: &SpawnOptions,
     ) -> Result<Self, HostError> {
+        if let Some(place) = places.off.iter().find(|place| **place >= plugins.len()) {
+            return Err(HostError::no_place(*place));
+        }
         let scanner = Scanner::without_cache(application);
         let mut slots = Vec::with_capacity(plugins.len());
         let mut names = Vec::with_capacity(plugins.len());
-        for plugin in plugins {
+        for (place, plugin) in plugins.iter().enumerate() {
             let scan = scanner.inspect(&plugin.file)?;
             let (reference, info) = scan
                 .plugins()
                 .into_iter()
                 .next()
                 .ok_or_else(|| nothing_found(&scan))?;
-            let slot = ChainSlot::new(reference);
+            let slot = ChainSlot::new(reference).with_host_bypass(places.off.contains(&place));
             slots.push(match &plugin.state {
                 Some(state) if !state.belongs_to(info.id.class_id().as_str()) => {
                     return Err(HostError::OtherSettings {
@@ -291,7 +307,7 @@ impl Chain {
         let outputs = vec![Layout::Stereo; slots.len()];
         let mut config =
             inner.main_bus_config(f64::from(sound.rate), sound.block, Layout::Stereo, &outputs)?;
-        if let Some(slot) = key {
+        if let Some(slot) = places.key {
             let route = key_route(&mut inner, slot, names.get(slot))?;
             config.inputs.push(Layout::Stereo);
             config.slots[slot].inputs.push(route);

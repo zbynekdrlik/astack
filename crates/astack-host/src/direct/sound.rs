@@ -41,7 +41,14 @@ const LOOKS: usize = 8;
 /// # fn looks_after(application: &std::path::Path, equaliser: &[Plugin]) -> Result<(), HostError> {
 /// // In the program that looks after the plug-ins:
 /// let (rate, frames) = (96_000, 128);
-/// let direct = Direct { rate, frames, key: None, room: Room::default(), variables: vec![] };
+/// let direct = Direct {
+///     rate,
+///     frames,
+///     key: None,
+///     off: vec![],
+///     room: Room::default(),
+///     variables: vec![],
+/// };
 /// let (door, keeper) = Door::open(application, equaliser, &direct)?;
 /// # let _ = (door, keeper);
 /// # Ok(())

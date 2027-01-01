@@ -2,6 +2,15 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.20.0
+
+No sound changes. One plug-in of a chain is switched on and off while the others play on (#40).
+
+- `Keeper::set_plugin_on(slot, on)`, for every kind of chain: a fade of 10 ms, and the way through the chain stays as long as it is. The plug-in goes on working while it is off, so that it is heard at once as it should be; should it be late or crash meanwhile, that harms the chain as ever. A process started again has each one as it was switched last, also when that was while there was none.
+- `Direct::off`: those that are off from the first block on, never heard before.
+
+What to do: whoever makes a `Direct` adds `off: Vec::new()`.
+
 ## 0.19.1
 
 No sound changes.

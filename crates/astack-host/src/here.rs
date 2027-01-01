@@ -12,7 +12,7 @@ use plughost::{
     RealtimeEndpoint, RealtimeOutput, SpawnOptions, Timeouts,
 };
 
-use crate::chain::{Chain, HostError, Plugin, Sound};
+use crate::chain::{Chain, HostError, Places, Plugin, Sound};
 use crate::gather::Single;
 use crate::keeper::Keeper;
 use crate::live::{AHEAD, Setting, added};
@@ -62,12 +62,14 @@ pub(crate) struct Here {
 
 /// Starts a process with `plugins` in it, stereo. `application` is the
 /// executable that calls [`run_if_helper`](crate::run_if_helper). While it
-/// starts, a plug-in may take as long as `patience` for an answer.
+/// starts, a plug-in may take as long as `patience` for an answer. Those at `off`
+/// begin switched off.
 pub(crate) fn open(
     application: &Path,
     plugins: &[Plugin],
     setting: &Setting,
     pace: Pace,
+    off: &[usize],
     patience: Duration,
     canceller: &ChainCanceller,
 ) -> Result<(Here, Keeper), HostError> {
@@ -92,7 +94,7 @@ pub(crate) fn open(
         application,
         plugins,
         sound,
-        None,
+        Places { key: None, off },
         (room, variables),
         &pace.config(quantum),
         patience,
@@ -134,7 +136,7 @@ pub(crate) fn start(
     application: &Path,
     plugins: &[Plugin],
     sound: Sound,
-    key: Option<usize>,
+    places: Places<'_>,
     (room, variables): (&Room, &[(OsString, OsString)]),
     config: &RealtimeConfig,
     patience: Duration,
@@ -147,7 +149,15 @@ pub(crate) fn start(
     timeouts.control = patience;
     let mut options = SpawnOptions::new(HostIdentity::default(), timeouts);
     options.canceller = Some(canceller.clone());
-    let mut chain = Chain::start(application, plugins, sound, key, options, room, variables)?;
+    let mut chain = Chain::start(
+        application,
+        plugins,
+        sound,
+        places,
+        options,
+        room,
+        variables,
+    )?;
     let snapshot = chain.inner.snapshot()?.slots;
     // The dry sound is ours, not plughost's `Fallback::Dry`: plughost plays
     // the plug-ins as soon as they run again, when their own delays are
