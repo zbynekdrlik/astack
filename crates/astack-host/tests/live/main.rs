@@ -1058,8 +1058,10 @@ fn what_the_program_sets_holds_after_a_crash_too(home: &Home) {
     (0..12).for_each(|_| run.send(None));
     run.gain = 0.5;
     run.until_plugins();
-    run.gain = QUARTER.gain;
     run.fail(CRASH, 2);
+    // It may be back before the last sound from before it was heard.
+    (0..12).for_each(|_| run.send(None));
+    run.gain = QUARTER.gain;
     run.until_back(2);
     assert_eq!(knob(&run, "Gain").at, QUARTER.gain);
 }
