@@ -157,7 +157,7 @@ mod tests {
     const SOUND: [f64; FRAMES] = [0.5; FRAMES];
 
     struct Rig {
-        path: tempfile::TempPath,
+        path: memory::Made,
         sound: Memory,
         number: u64,
     }

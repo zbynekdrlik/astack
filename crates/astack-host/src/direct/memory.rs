@@ -8,6 +8,8 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -123,7 +125,7 @@ pub(crate) struct Memory {
     file: File,
     /// The file goes with this, in the program that made it. After the others
     /// here, as it is open until then.
-    path: Option<TempPath>,
+    path: Option<Made>,
 }
 
 impl Drop for Memory {
@@ -157,18 +159,94 @@ fn options() -> OpenOptions {
     options
 }
 
-/// A file that is not there yet, which goes with the path. It is written as a
-/// whole: one that has no room would only be found out by the sound, which such a
-/// file would end the program of.
-pub(super) fn create(frames: usize, has_key: bool) -> io::Result<TempPath> {
-    let mut made = tempfile::Builder::new()
-        .prefix("astack-door-")
-        .make_in(memory_folder(), |path| {
-            options().create_new(true).open(path)
-        })?;
-    let size = usize::try_from(bytes(frames, has_key)).map_err(io::Error::other)?;
-    made.write_all(&vec![0; size])?;
-    Ok(made.into_temp_path())
+/// Beside each file of a door lies an empty one, which the program that made both
+/// keeps locked as long as it lives.
+const GUARD: &str = "astack-guard-";
+const DOOR: &str = "astack-door-";
+
+/// The file of a door, which goes with this.
+pub(super) struct Made {
+    door: TempPath,
+    /// In this order: who finds the guard gone has nothing more to clear away.
+    _guard: TempPath,
+    _lock: File,
+}
+
+impl Deref for Made {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.door
+    }
+}
+
+/// Makes the file of a door, and clears away those of programs that were killed.
+pub(super) fn create(frames: usize, has_key: bool) -> io::Result<Made> {
+    let folder = memory_folder();
+    clear_away(&folder);
+    create_in(&folder, bytes(frames, has_key))
+}
+
+/// The file is written as a whole: one that has no room would only be found out by
+/// the sound, which such a file would end the program of.
+fn create_in(folder: &Path, size: u64) -> io::Result<Made> {
+    let (lock, guard) = tempfile::Builder::new()
+        .prefix(GUARD)
+        .make_in(folder, |path| {
+            let file = options().create_new(true).open(path)?;
+            if locks(&file, path) {
+                Ok(file)
+            } else {
+                // Then it is tried with another name.
+                Err(io::ErrorKind::AlreadyExists.into())
+            }
+        })?
+        .into_parts();
+    let path = door_of(&guard).ok_or_else(|| io::Error::other("its name"))?;
+    let mut file = options().create_new(true).open(&path)?;
+    let made = Made {
+        door: TempPath::try_from_path(path)?,
+        _guard: guard,
+        _lock: lock,
+    };
+    file.write_all(&vec![0; usize::try_from(size).map_err(io::Error::other)?])?;
+    Ok(made)
+}
+
+/// Locks a guard that was just made. False when somebody else took it for a dead
+/// one's before that, and has cleared it away or is about to.
+fn locks(guard: &File, path: &Path) -> bool {
+    guard.try_lock().is_ok() && path.exists()
+}
+
+/// The file of the door that is guarded by this one, if it is such a file.
+fn door_of(guard: &Path) -> Option<PathBuf> {
+    let name = guard.file_name()?.to_str()?.strip_prefix(GUARD)?;
+    Some(guard.with_file_name(format!("{DOOR}{name}")))
+}
+
+/// Removes the files of programs that do not live any more. What cannot be
+/// removed stays, for the next time: another user's, or one that is still open.
+fn clear_away(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let guard = entry.path();
+        let Some(door) = door_of(&guard) else {
+            continue;
+        };
+        let Ok(lock) = options().open(&guard) else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        let is_gone = match std::fs::remove_file(door) {
+            Ok(()) => true,
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        };
+        if is_gone {
+            let _ = std::fs::remove_file(guard);
+        }
+    }
 }
 
 impl Memory {
@@ -196,7 +274,7 @@ impl Memory {
     }
 
     /// Keeps the file until the end, and no longer.
-    pub(super) fn keep(mut self, path: TempPath) -> Self {
+    pub(super) fn keep(mut self, path: Made) -> Self {
         self.path = Some(path);
         self
     }
@@ -378,7 +456,7 @@ mod tests {
     const FRAMES: usize = 4;
 
     /// Two programs' views of one door.
-    fn both(has_key: bool) -> (TempPath, Memory, Memory) {
+    fn both(has_key: bool) -> (Made, Memory, Memory) {
         let path = create(FRAMES, has_key).expect("a file");
         let door = Door {
             file: path.to_path_buf(),
@@ -563,6 +641,61 @@ mod tests {
         let _also = first.file.try_clone().expect("the same file");
         drop(first);
         assert!(second.claim().expect("it is asked"));
+    }
+
+    #[test]
+    fn only_what_nobody_keeps_is_cleared_away() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let there = |name: &str| folder.path().join(name).exists();
+        for name in [
+            "astack-guard-dead",
+            "astack-door-dead",
+            "astack-guard-alone",
+        ] {
+            std::fs::write(folder.path().join(name), "").expect("a file");
+        }
+        // Of an older version, or of somebody else.
+        for name in ["astack-door-old", "other"] {
+            std::fs::write(folder.path().join(name), "").expect("a file");
+        }
+        // What is no file cannot be removed: its guard stays too.
+        std::fs::write(folder.path().join("astack-guard-held"), "").expect("a file");
+        std::fs::create_dir(folder.path().join("astack-door-held")).expect("a folder");
+        let living = create_in(folder.path(), 100).expect("a file");
+        clear_away(folder.path());
+        for name in [
+            "astack-guard-dead",
+            "astack-door-dead",
+            "astack-guard-alone",
+        ] {
+            assert!(!there(name), "{name}");
+        }
+        for name in [
+            "astack-door-old",
+            "other",
+            "astack-guard-held",
+            "astack-door-held",
+        ] {
+            assert!(there(name), "{name}");
+        }
+        assert_eq!(std::fs::metadata(&*living).expect("it is there").len(), 100);
+        drop(living);
+        assert_eq!(folder.path().read_dir().expect("a folder").count(), 4);
+    }
+
+    #[test]
+    fn a_guard_that_another_program_takes_is_no_guard() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("guard");
+        std::fs::write(&path, "").expect("a file");
+        let open = || options().open(&path).expect("it is there");
+        let (ours, other) = (open(), open());
+        other.try_lock().expect("it is free");
+        assert!(!locks(&ours, &path), "another one has it");
+        other.unlock().expect("it was locked");
+        assert!(locks(&ours, &path));
+        ours.unlock().expect("it was locked");
+        assert!(!locks(&ours, &folder.path().join("gone")));
     }
 
     #[test]
