@@ -681,3 +681,7 @@ extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
         .to_com_ptr::<IPluginFactory>()
         .map_or(std::ptr::null_mut(), ComPtr::into_raw)
 }
+
+/// By this [`install`](crate::install) knows the library of its own build.
+#[unsafe(no_mangle)]
+static ASTACK_TESTPLUG_BUILD: &str = crate::BUILD;
