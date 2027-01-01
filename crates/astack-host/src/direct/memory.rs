@@ -126,6 +126,14 @@ pub(crate) struct Memory {
     path: Option<TempPath>,
 }
 
+impl Drop for Memory {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a process that this program starts just
+        // now has it open too, until it is another program.
+        let _ = self.file.unlock();
+    }
+}
+
 fn lane_words(frames: usize, has_key: bool) -> usize {
     let words = SOUND + (2 + usize::from(has_key)) * frames;
     // So that the next one begins on a line of its own.
