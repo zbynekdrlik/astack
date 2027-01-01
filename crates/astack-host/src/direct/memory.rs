@@ -421,6 +421,27 @@ mod tests {
         }
     }
 
+    /// What is not given is silence, not what was there eight blocks ago.
+    #[test]
+    fn a_key_that_is_too_short_goes_on_in_silence() {
+        let (_path, sound, plugins) = both(true);
+        let block = [1.0; FRAMES];
+        for (number, key) in [
+            (1, &block[..]),
+            (1 + LANES, &block[..2]),
+            (1 + 2 * LANES, &[]),
+        ] {
+            (plugins.plugins(Plugins::Finished)).store(number - 1, Ordering::Relaxed);
+            assert!(sound.hand(number, [&block, &block], [key, key]));
+            let mut input = room(4);
+            plugins.coming(number, &mut input);
+            let mut expected = vec![0.0; FRAMES];
+            expected[..key.len()].fill(1.0);
+            assert_eq!(input[2], expected);
+            assert_eq!(input[3], expected);
+        }
+    }
+
     #[test]
     fn blocks_keep_apart_and_the_ninth_waits_for_the_first() {
         let (_path, sound, plugins) = both(false);

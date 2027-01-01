@@ -1,6 +1,8 @@
 //! The half of a chain within the block that the sound runs through.
 
 use std::sync::atomic::Ordering;
+#[cfg(test)]
+use std::time::Duration;
 use std::time::Instant;
 
 use super::Door;
@@ -281,7 +283,209 @@ impl Patience {
 
 #[cfg(test)]
 mod tests {
+    use super::super::memory::{self, Plugins};
     use super::*;
+
+    const FRAMES: usize = 64;
+
+    /// The sound's half with plug-ins that are made up: half as loud, and as late
+    /// as they are told.
+    struct Rig {
+        _path: tempfile::TempPath,
+        chain: DirectChain,
+        plugins: Memory,
+        /// The frames so far, and the blocks.
+        frame: usize,
+        number: u64,
+    }
+
+    /// A tone, so that every step in it is seen.
+    fn tone(frame: usize) -> f64 {
+        (frame as f64 * 0.01).sin()
+    }
+
+    impl Rig {
+        fn new(latency: u64) -> Self {
+            let path = memory::create(FRAMES, false).expect("a file");
+            let door = Door {
+                file: path.to_path_buf(),
+                rate: 48_000,
+                frames: FRAMES,
+                has_key: false,
+            };
+            let plugins = Memory::open(&door).expect("it is there");
+            plugins
+                .keeps(Keeps::Latency)
+                .store(latency, Ordering::Relaxed);
+            Self {
+                _path: path,
+                chain: DirectChain::enter(&door).expect("nobody is in it"),
+                plugins,
+                frame: 0,
+                number: 0,
+            }
+        }
+
+        fn hand(&mut self, frames: usize) {
+            let sound: Vec<f64> = (self.frame..self.frame + frames).map(tone).collect();
+            self.chain.hand([&sound, &sound], [&[], &[]]);
+            self.frame += frames;
+            self.number += 1;
+        }
+
+        fn take(&mut self, frames: usize, patience: Duration) -> Vec<f64> {
+            let mut heard = [vec![9.0; frames], vec![9.0; frames]];
+            let [left, right] = &mut heard;
+            self.chain.take([left, right], Instant::now() + patience);
+            let [left, right] = heard;
+            assert_eq!(left, right);
+            left
+        }
+
+        /// A block that the plug-ins gave back in time, as late as `latency`.
+        fn block(&mut self, latency: u64, since: u64) -> Vec<f64> {
+            self.hand(FRAMES);
+            let first = self.frame - FRAMES;
+            let due = |frame: usize| frame.checked_sub(latency as usize).map_or(0.0, tone);
+            let side: Vec<f32> = (first..first + FRAMES)
+                .map(|frame| (due(frame) / 2.0) as f32)
+                .collect();
+            let back = Back {
+                is_sound: true,
+                latency,
+                since,
+            };
+            self.plugins.give(self.number, back, &[side.clone(), side]);
+            self.take(FRAMES, Duration::ZERO)
+        }
+
+        fn said(&self, word: Sound) -> u64 {
+            self.plugins.sound(word).load(Ordering::Relaxed)
+        }
+
+        fn unsettle(&self, is_unsettled: bool) {
+            let word = self.plugins.keeps(Keeps::Unsettled);
+            word.store(is_unsettled.into(), Ordering::Release);
+        }
+    }
+
+    fn largest_step(heard: &[f64]) -> f64 {
+        let steps = heard.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        steps.fold(0.0, f64::max)
+    }
+
+    /// Whatever way the delay goes, heard or switched off, there is no step:
+    /// between the two places lies as much as the whole sound.
+    #[test]
+    fn another_delay_is_reached_without_a_step() {
+        for is_on in [true, false] {
+            for (before, after) in [(480, 0), (480, 100), (100, 480), (0, 480)] {
+                let mut rig = Rig::new(before);
+                let off = rig.plugins.keeps(Keeps::Off);
+                off.store(u64::from(!is_on), Ordering::Relaxed);
+                let mut heard = Vec::new();
+                for _ in 0..20 {
+                    heard.extend(rig.block(before, ALWAYS));
+                }
+                for block in 0..20 {
+                    heard.extend(rig.block(after, block * FRAMES as u64));
+                }
+                // The tone itself has steps of 0.01, and a fade is a block long.
+                let step = largest_step(&heard);
+                assert!(step < 0.06, "{before} to {after}, on {is_on}: {step}");
+                let level = if is_on { 0.5 } else { 1.0 };
+                let due = tone(rig.frame - 1 - after as usize) * level;
+                let last = heard.last().expect("there is sound");
+                assert!((last - due).abs() < 1e-6, "{last}, not {due}");
+            }
+        }
+    }
+
+    /// The keeper knows the delay of a new start before the plug-ins say it.
+    #[test]
+    fn the_keepers_word_counts_when_it_changes() {
+        let mut rig = Rig::new(100);
+        rig.block(200, ALWAYS);
+        assert_eq!(rig.chain.latency(), 200);
+        rig.hand(FRAMES);
+        rig.take(FRAMES, Duration::ZERO);
+        assert_eq!(rig.chain.latency(), 200, "nothing new was told");
+        rig.plugins
+            .keeps(Keeps::Latency)
+            .store(300, Ordering::Relaxed);
+        rig.hand(FRAMES);
+        rig.take(FRAMES, Duration::ZERO);
+        assert_eq!(rig.chain.latency(), 300);
+    }
+
+    #[test]
+    fn while_the_plug_ins_start_nobody_waits_and_nothing_is_missed() {
+        let mut rig = Rig::new(0);
+        let long = Duration::from_secs(20);
+        rig.unsettle(true);
+        let begun = Instant::now();
+        rig.hand(FRAMES);
+        rig.take(FRAMES, long);
+        assert!(begun.elapsed() < long);
+        assert_eq!(rig.said(Sound::Missed), 0);
+        assert_eq!(rig.said(Sound::Dry), 1);
+        rig.unsettle(false);
+        let short = Duration::from_millis(3);
+        let begun = Instant::now();
+        rig.hand(FRAMES);
+        rig.take(FRAMES, short);
+        assert!(begun.elapsed() >= short);
+        assert_eq!(rig.said(Sound::Missed), 1);
+        assert_eq!(rig.said(Sound::GivenUp), 2);
+    }
+
+    /// The plug-ins are told of the gap by a number that has no block.
+    #[test]
+    fn a_block_too_long_for_the_door_has_a_number() {
+        let mut rig = Rig::new(0);
+        rig.hand(FRAMES + 1);
+        assert_eq!(rig.said(Sound::Newest), 1);
+        let heard = rig.take(FRAMES + 1, Duration::from_secs(20));
+        assert_eq!(heard[FRAMES], tone(FRAMES));
+        let mut input = [Vec::with_capacity(99), Vec::with_capacity(99)];
+        assert_eq!(rig.plugins.coming(1, &mut input), None);
+        rig.hand(0);
+        assert_eq!(rig.said(Sound::Newest), 1, "nothing is no gap");
+    }
+
+    #[test]
+    fn what_is_asked_for_beyond_the_block_is_silent() {
+        let mut rig = Rig::new(0);
+        rig.hand(FRAMES);
+        let heard = rig.take(2 * FRAMES, Duration::ZERO);
+        assert_eq!(heard[FRAMES - 1], tone(FRAMES - 1));
+        assert_eq!(heard[FRAMES..], [0.0; FRAMES]);
+        rig.hand(FRAMES);
+        let heard = rig.take(FRAMES / 2, Duration::ZERO);
+        assert_eq!(heard[9], tone(FRAMES + 9), "the block's beginning");
+        assert_eq!(rig.take(3, Duration::ZERO), [0.0; 3]);
+    }
+
+    /// Plug-ins that hang have all lanes full of what they never did.
+    #[test]
+    fn after_eight_blocks_nobody_waits_for_who_does_nothing() {
+        let mut rig = Rig::new(0);
+        for _ in 0..memory::LANES {
+            rig.hand(FRAMES);
+            rig.take(FRAMES, Duration::ZERO);
+        }
+        let long = Duration::from_secs(20);
+        let begun = Instant::now();
+        rig.hand(FRAMES);
+        rig.take(FRAMES, long);
+        assert!(begun.elapsed() < long);
+        assert_eq!(
+            rig.plugins
+                .plugins(Plugins::Finished)
+                .load(Ordering::Relaxed),
+            0
+        );
+    }
 
     #[test]
     fn who_is_late_again_and_again_is_left_out_for_longer() {
