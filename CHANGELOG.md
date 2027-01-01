@@ -4,11 +4,11 @@ Each release says here whether the sound of a part changed and what an applicati
 
 ## 0.16.0
 
-No sound changes, and the gains of `astack-rider` stay but for the first seconds of speech right after another sound. New is the number it should be told for speech (#23).
+No sound changes, and the gains of `astack-rider` stay but for one second more that is left out of speech right after another sound. New is the number it should be told for speech (#23).
 
 - `astack-loudness`: `LoudnessWindow::words()` is the loudness of the words in the last three seconds, with the gates of BS.1770, so a pause between them does not count, however loud somebody speaks. It costs no more memory.
 - `astack-rider`: told the short-term loudness, which has the pauses in it, speech ends louder than its range by EBU R 128: in 9 read sermons by 0.4 to 1 LU, in 8 live ones by 0.4 to 3.3. Told `words()` it is at most 0.2 in the read ones and at most 2.2 in the live ones, where the speaker shouts and whispers and the rider leaves some of that.
-- `astack-rider`: the first second it follows of speech right after music or another sound moves nothing, and is forgotten with the next one, as it may hold a rest of that sound. Else a speaker 20 LU softer than the music would be led down for some ten seconds when it is told `words()`.
+- `astack-rider`: of speech right after a louder sound, as music or applause, the first three seconds are left out instead of two, as the third may still hold a rest of that sound. Else a speaker 20 LU softer than it would be led down for some ten seconds when the rider is told `words()`. After a silence, or when only the word of the application flickers, it is two as before. So that the rider knows, it is to be told the loudness of applause too, with nothing as the kind.
 
 What to do: hand `Rider::second` the `words()` of the speaker instead of `short_term()` while it is told speech; music stays with `short_term()`. Speech becomes softer by the difference, so a range that was moved to make up for it goes back to what is wanted. A loudness that is compared with another one, as the speaker's with the whole stream, should be of the same kind on both sides.
 
