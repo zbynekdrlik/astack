@@ -1496,8 +1496,8 @@ fn it_comes_in_again_when_it_is_far_enough_ahead() {
         (900, 100_000, 3),
         (960, 100_000, 3),
         (1000, 100_000, 2),
-        // More than half of the room is enough in any case.
-        (4000, 5000, 1),
+        // There is no room for more.
+        (5000, 5000, 1),
     ] {
         for hole in [20, 200] {
             let mut ones = Ones::with_room(room);
@@ -1512,4 +1512,38 @@ fn it_comes_in_again_when_it_is_far_enough_ahead() {
             assert!(ones.run(5)[1] > 0.0, "{piece}, {hole}");
         }
     }
+}
+
+/// A piece and 5 ms have room, and no more.
+#[test]
+fn a_steady_feed_with_little_room_does_not_go_out_again_and_again() {
+    for (room, piece) in [(1920, 1024), (3000, 1920), (5000, 2944), (6000, 3968)] {
+        for begin in 0..4 {
+            let mut ones = Ones::with_room(room);
+            ones.feed(begin * 200);
+            for block in 0..3000 {
+                if (block * BLOCK) % piece < BLOCK {
+                    let fits = ones.feed.room().min(piece);
+                    ones.feed(fits);
+                }
+                ones.run(1);
+            }
+            let end = ones.heard.len() - 100_000;
+            let least = ones.heard[end..].iter().copied().fold(1.0, f64::min);
+            assert_eq!(least, 1.0, "{room}, {piece}, {begin}");
+            assert!(ones.step() <= FADE, "{room}, {piece}: {}", ones.step());
+        }
+    }
+}
+
+/// The block falls into the moment in which a short file is written.
+#[test]
+fn a_short_file_that_is_just_being_written_begins_at_once() {
+    let mut ones = Ones::new();
+    ones.feed(100);
+    ones.run(1);
+    ones.feed(4700);
+    let heard = ones.run(50);
+    assert!(heard[1] > 0.0);
+    assert_eq!(ones.counts().0, 4800);
 }
