@@ -551,6 +551,8 @@ mod tests {
         let (_path, first, second) = both(false);
         assert!(first.claim().expect("it is asked"));
         assert!(!second.claim().expect("it is asked"));
+        // As a process has it that is just being started.
+        let _also = first.file.try_clone().expect("the same file");
         drop(first);
         assert!(second.claim().expect("it is asked"));
     }
