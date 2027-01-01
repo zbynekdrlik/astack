@@ -430,3 +430,64 @@ fn chains_of_other_programs_compute_beside_each_other_and_end_alone() {
     assert!(begun.elapsed() < LONG, "nobody waits for the dead");
     until(&mut chains[1], 1.0, all(0.5));
 }
+
+/// The highest priority among the threads of the program that is called `name`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn highest_priority(name: &str) -> i32 {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32NextW, TH32CS_SNAPPROCESS,
+        TH32CS_SNAPTHREAD, THREADENTRY32, Thread32Next,
+    };
+    let mut process = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut thread = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let (mut processes, mut highest) = (Vec::new(), 0);
+    // SAFETY: both say their own size, and the handle is closed once.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS | TH32CS_SNAPTHREAD, 0)
+            .expect("Windows tells what runs");
+        while Process32NextW(all, &mut process).is_ok() {
+            if String::from_utf16_lossy(&process.szExeFile).starts_with(name) {
+                processes.push(process.th32ProcessID);
+            }
+        }
+        while Thread32Next(all, &mut thread).is_ok() {
+            if processes.contains(&thread.th32OwnerProcessID) {
+                highest = highest.max(thread.tpBasePri);
+            }
+        }
+        CloseHandle(all).expect("it was open");
+    }
+    highest
+}
+
+/// Also where Windows' service for sound is switched off, which CI tries too.
+#[cfg(windows)]
+#[test]
+fn the_plug_ins_are_computed_before_all_ordinary_threads() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let name = "before-others.exe";
+    let helper = folder.path().join(name);
+    std::fs::copy(self::helper(), &helper).expect("there is room");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let (_door, keeper) = Door::open(&helper, &plugins, &direct(None)).expect("it opens");
+    let start = Instant::now();
+    while highest_priority(name) < 15 {
+        let highest = highest_priority(name);
+        assert!(start.elapsed() < LONG, "the highest is {highest}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(keeper);
+    // It ends, so that its file can be deleted.
+    while highest_priority(name) > 0 {
+        assert!(start.elapsed() < 2 * LONG, "it is still there");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
