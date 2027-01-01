@@ -777,3 +777,16 @@ fn after_a_pause_the_first_word_counts() {
         is(after(&mut it, 5, TALK, -45.0), 3.0);
     }
 }
+
+#[test]
+fn short_applause_does_not_count_as_the_speaker() {
+    for words in [3, 8] {
+        let mut it = rider();
+        let before = after(&mut it, words, TALK, -35.0);
+        after(&mut it, 3, None, -12.0);
+        after(&mut it, 2, TALK, -12.0);
+        // A rest of it is in the three seconds still.
+        is(after(&mut it, 1, TALK, -13.0), before);
+        assert!(after(&mut it, 5, TALK, -35.0) > before + 1.9);
+    }
+}
