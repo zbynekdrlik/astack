@@ -4,21 +4,14 @@ Each release says here whether the sound of a part changed and what an applicati
 
 ## 0.20.0
 
-No sound changes. One plug-in of a chain is switched on and off while the others play on (#40).
+No sound changes. One plug-in of a chain is switched on and off while the others play on (#40), and plug-ins come first on a Windows without its service for sound (#33).
 
 - `Keeper::set_plugin_on(slot, on)`, for every kind of chain: a fade of 10 ms, and the way through the chain stays as long as it is. The plug-in goes on working while it is off, so that it is heard at once as it should be; should it be late or crash meanwhile, that harms the chain as ever. A process started again has each one as it was switched last, also when that was while there was none.
 - `Direct::off`: those that are off from the first block on, never heard before.
-
-What to do: whoever makes a `Direct` adds `off: Vec::new()`.
-
-## 0.19.1
-
-No sound changes.
-
-- Plug-ins are computed before all ordinary threads on a Windows whose service for sound (MMCSS) is switched off too, as on a computer whose DAWs it troubles (#33). The thread is time critical there; before, it ran like any other and only a warning said so. It holds for every chain, a `LiveChain` too.
+- Plug-ins are computed before all ordinary threads on a Windows whose service for sound (MMCSS) is switched off too, as on a computer whose DAWs it troubles. The thread is time critical there; before, it ran like any other and only a warning said so. It holds for every chain, a `LiveChain` too.
 - `astack-probe direct`: its sound thread does the same, and `--slow 20` lets the clock go 20 times slower, so that the time of every block is seen and not only that it was missed.
 
-What to do: nothing. An application's own sound thread needs the same where no driver gives it a priority.
+What to do: whoever makes a `Direct` adds `off: Vec::new()`. An application's own sound thread needs a priority of its own on such a Windows, where no driver gives it one.
 
 ## 0.19.0
 
