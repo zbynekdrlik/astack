@@ -1,7 +1,8 @@
 //! The realtime worker's scheduling, for as long as it runs. On macOS the worker takes the
 //! time-constraint policy for its quantum, joins a workgroup interval of its own, which it starts
 //! and finishes around each quantum, and holds a latency-critical activity that keeps App Nap away
-//! from the helper. On Windows it joins the MMCSS "Pro Audio" task. On Linux it takes a realtime
+//! from the helper. On Windows it joins the MMCSS "Pro Audio" task, or, where
+//! that service is switched off, becomes time critical. On Linux it takes a realtime
 //! policy, through rtkit where `RLIMIT_RTPRIO` allows none. Each is undone when the worker
 //! stops. A part the system refuses leaves the worker as it was and is reported in the helper's
 //! diagnostics.
@@ -244,13 +245,16 @@ mod platform {
 mod platform {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Threading::{
-        AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
+        AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, GetCurrentThread,
+        SetThreadPriority, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL,
     };
 
     use crate::Responder;
 
     pub(super) struct Schedule {
         task: HANDLE,
+        /// Without MMCSS the thread has its priority from Windows itself.
+        is_critical: bool,
     }
 
     impl Schedule {
@@ -259,10 +263,14 @@ mod platform {
             let mut index = 0;
             // SAFETY: a NUL-terminated task name and a valid index.
             let task = unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) };
-            if task.is_null() {
-                responder.warn("the realtime worker could not join the MMCSS Pro Audio task and runs at its default priority");
+            // SAFETY: the handle of the calling thread is always valid.
+            let is_critical = task.is_null()
+                && unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }
+                    != 0;
+            if task.is_null() && !is_critical {
+                responder.warn("the realtime worker could neither join the MMCSS Pro Audio task nor become time critical and runs at its default priority");
             }
-            Schedule { task }
+            Schedule { task, is_critical }
         }
 
         /// MMCSS has no intervals.
@@ -278,6 +286,10 @@ mod platform {
             if !self.task.is_null() {
                 // SAFETY: the task handle this thread joined.
                 unsafe { AvRevertMmThreadCharacteristics(self.task) };
+            }
+            if self.is_critical {
+                // SAFETY: as in `enter`.
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) };
             }
         }
     }

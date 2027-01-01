@@ -46,6 +46,19 @@ jobs:
       # Nothing else runs now. It is printed for whoever reads it (#33).
       - name: How long chains within the block take
         run: cargo test --locked -p astack-probe --test probe measured -- --nocapture
+      # A computer for sound often has it switched off (#33).
+      - name: The same without Windows' service for sound
+        if: runner.os == 'Windows'
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Disabled and stopped it is started again by who asks for it here, so
+          # it loses what it knows of sound.
+          Remove-Item -Recurse "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Pro Audio"
+          sc.exe stop MMCSS
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked -p astack-host --test direct the_plug_ins_are_computed_before
+          cargo test --locked -p astack-probe --test probe measured -- --nocapture | Tee-Object without.txt
+          if (-not (Select-String -Quiet "goes before others by itself" without.txt)) { throw "the service was there" }
       - name: The parts that process sound compile for a page
         if: runner.os == 'Linux'
         run: cargo build --locked --workspace --exclude astack-host --exclude astack-window --exclude astack-testplug --exclude astack-probe --target wasm32-unknown-unknown

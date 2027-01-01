@@ -2,9 +2,16 @@
 //! counts how often it was rung, so that no ring is missed by somebody who was
 //! about to fall asleep.
 
-#[cfg_attr(target_os = "linux", path = "bell/linux.rs")]
-#[cfg_attr(windows, path = "bell/windows.rs")]
-#[cfg_attr(not(any(windows, target_os = "linux")), path = "bell/other.rs")]
-mod system;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(not(any(windows, target_os = "linux")))]
+mod other;
+#[cfg(windows)]
+mod windows;
 
-pub(super) use system::Bell;
+#[cfg(target_os = "linux")]
+pub(super) use linux::Bell;
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(super) use other::Bell;
+#[cfg(windows)]
+pub(super) use windows::Bell;

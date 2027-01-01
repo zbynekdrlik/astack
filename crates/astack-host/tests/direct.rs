@@ -14,7 +14,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, violation_count};
-use astack_host::{Direct, DirectChain, Door, HostError, Keeper, Plugin, Room, SavedState};
+use astack_host::{
+    Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Plugin, Room, SavedState,
+};
 use astack_testplug::{CRASH, HANG, KEY, LONGER, SPOIL, Settings, stall};
 
 #[global_allocator]
@@ -43,6 +45,7 @@ fn direct(key: Option<usize>) -> Direct {
         rate: RATE,
         frames: FRAMES,
         key,
+        off: Vec::new(),
         room: Room::default(),
         variables: key.map(|_| (KEY.into(), "1".into())).into_iter().collect(),
     }
@@ -429,4 +432,146 @@ fn chains_of_other_programs_compute_beside_each_other_and_end_alone() {
     }
     assert!(begun.elapsed() < LONG, "nobody waits for the dead");
     until(&mut chains[1], 1.0, all(0.5));
+}
+
+/// The highest priority among the threads of the program that is called `name`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn highest_priority(name: &str) -> i32 {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32NextW, TH32CS_SNAPPROCESS,
+        TH32CS_SNAPTHREAD, THREADENTRY32, Thread32Next,
+    };
+    let mut process = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut thread = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let (mut processes, mut highest) = (Vec::new(), 0);
+    // SAFETY: both say their own size, and the handle is closed once.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS | TH32CS_SNAPTHREAD, 0)
+            .expect("Windows tells what runs");
+        while Process32NextW(all, &mut process).is_ok() {
+            if String::from_utf16_lossy(&process.szExeFile).starts_with(name) {
+                processes.push(process.th32ProcessID);
+            }
+        }
+        while Thread32Next(all, &mut thread).is_ok() {
+            if processes.contains(&thread.th32OwnerProcessID) {
+                highest = highest.max(thread.tpBasePri);
+            }
+        }
+        CloseHandle(all).expect("it was open");
+    }
+    highest
+}
+
+/// Also where Windows' service for sound is switched off, which CI tries too.
+#[cfg(windows)]
+#[test]
+fn the_plug_ins_are_computed_before_all_ordinary_threads() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let name = "before-others.exe";
+    let helper = folder.path().join(name);
+    std::fs::copy(self::helper(), &helper).expect("there is room");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let (_door, keeper) = Door::open(&helper, &plugins, &direct(None)).expect("it opens");
+    let start = Instant::now();
+    while highest_priority(name) < 15 {
+        let highest = highest_priority(name);
+        assert!(start.elapsed() < LONG, "the highest is {highest}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(keeper);
+    // It ends, so that its file can be deleted.
+    while highest_priority(name) > 0 {
+        assert!(start.elapsed() < 2 * LONG, "it is still there");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Two plug-ins, of which one can be taken out while the other one stays.
+#[test]
+fn one_plug_in_is_switched_while_the_others_play_on() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let first = plugin(folder.path(), settings(0.5, 200));
+    let second = Plugin {
+        state: Some(SavedState::new(settings(0.25, 40).to_state())),
+        ..first.clone()
+    };
+    let file = first.file.clone();
+    let plugins = [first, second];
+    let open = |off: Vec<usize>| {
+        let direct = Direct {
+            off,
+            ..direct(None)
+        };
+        Door::open(helper(), &plugins, &direct)
+    };
+    let error = open(vec![1, 2]).map(|_| ()).expect_err("there are two");
+    assert!(error.to_string().contains("none at 2"), "{error}");
+
+    let (door, keeper) = open(vec![1]).expect("it opens");
+    let mut chain = DirectChain::enter(&door).expect("nobody is in it");
+    // The one that is off delays the sound as well, and was never heard.
+    assert_eq!(chain.latency(), 240);
+    let mut heard = Vec::new();
+    for _ in 0..20 {
+        heard.extend(block(&mut chain, 1.0, 0.0, LONG));
+    }
+    assert!(heard[240..].iter().all(|sample| *sample == 0.5));
+
+    keeper.set_plugin_on(1, true).expect("it is there");
+    let heard = until(&mut chain, 1.0, |heard| heard[FRAMES - 1] < 0.5);
+    assert!(heard[FRAMES - 1] > 0.3, "it comes in without a step");
+    until(&mut chain, 1.0, all(0.125));
+    keeper.set_plugin_on(0, false).expect("it is there");
+    until(&mut chain, 1.0, all(0.25));
+    assert_eq!(chain.latency(), 240);
+    assert!(keeper.set_plugin_on(2, false).is_err());
+
+    // It works on while it is off, so it can still take the others with it. The
+    // process after that one has the same one off.
+    event(&mut chain, CRASH, 1.0, 0.0, Duration::from_millis(50));
+    until(&mut chain, 1.0, all(1.0));
+    until(&mut chain, 1.0, |heard| {
+        assert!(heard[FRAMES - 1] >= 0.25, "both were heard");
+        all(0.25)(heard)
+    });
+
+    // While there is none it is taken all the same.
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).expect("renamed");
+    event(&mut chain, CRASH, 1.0, 0.0, Duration::from_millis(50));
+    until(&mut chain, 1.0, all(1.0));
+    until_told(&keeper, |status| status.process.is_none());
+    keeper.set_plugin_on(0, true).expect("the next one has it");
+    keeper.set_plugin_on(1, false).expect("the next one has it");
+    std::fs::rename(&away, &file).expect("renamed back");
+    until(&mut chain, 1.0, all(0.5));
+}
+
+/// It is the plug-in that hangs that somebody wants out of the way.
+#[test]
+fn a_switch_does_not_make_a_hang_longer() {
+    let mut own = own(settings(0.5, 0), None);
+    until(&mut own.chain, 1.0, all(0.5));
+    event(&mut own.chain, HANG, 1.0, 0.0, Duration::from_millis(50));
+    let start = Instant::now();
+    own.keeper.set_plugin_on(0, false).expect("it is taken");
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    let failed = own.keeper.events().find_map(|event| match event {
+        Event::Failed { how, .. } => Some(how),
+        _ => None,
+    });
+    assert_eq!(failed, Some(Failure::Hung));
+    until_told(&own.keeper, |status| status.process.is_some());
+    own.keeper.set_plugin_on(0, true).expect("it is there");
+    until(&mut own.chain, 1.0, all(0.5));
 }

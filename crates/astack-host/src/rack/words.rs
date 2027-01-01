@@ -33,6 +33,7 @@ pub(crate) enum Ask {
     Knobs(usize),
     Words(usize, u64, f64),
     Turn(usize, u64, f64),
+    Switch(usize, bool),
 }
 
 /// The chain it is to have.
@@ -41,6 +42,8 @@ pub(crate) struct Open {
     /// The file with the sound ([`Ring`](super::ring::Ring)).
     pub(crate) ring: String,
     pub(crate) plugins: Vec<Plugin>,
+    /// Those that are switched off.
+    pub(crate) off: Vec<usize>,
     pub(crate) rate: u32,
     pub(crate) quantum: usize,
     /// [`Room::to_variable`](crate::Room::to_variable)

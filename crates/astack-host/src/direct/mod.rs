@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use plughost::{ChainCanceller, RealtimeConfig, RealtimeStatus};
 use serde::{Deserialize, Serialize};
 
-use crate::chain::{HostError, Plugin, Sound as Loaded};
+use crate::chain::{HostError, Places, Plugin, Sound as Loaded};
 use crate::here::{self, Started};
 use crate::keeper::{ANSWERS, Keeper};
 use crate::room::Room;
@@ -44,6 +44,9 @@ pub struct Direct {
     /// the sound, as a filter that takes what comes from the loudspeakers out of
     /// a microphone.
     pub key: Option<usize>,
+    /// The plug-ins, by their places, that are switched off from the first block
+    /// on, as by [`Keeper::set_plugin_on`].
+    pub off: Vec<usize>,
     /// Where the plug-ins' process runs, also after a new start.
     pub room: Room,
     /// Environment variables for it, besides those of this process.
@@ -71,8 +74,8 @@ impl Door {
     /// # Errors
     ///
     /// As [`Chain::open`](crate::Chain::open), for plug-ins that delay the sound
-    /// by more than a second, and when the plug-in at [`key`](Direct::key) has no
-    /// second input.
+    /// by more than a second, when the plug-in at [`key`](Direct::key) has no
+    /// second input, and for a place in [`off`](Direct::off) that is not there.
     pub fn open(
         application: &Path,
         plugins: &[Plugin],
@@ -82,6 +85,7 @@ impl Door {
             rate,
             frames,
             key,
+            ref off,
             ref room,
             ref variables,
         } = direct;
@@ -107,7 +111,7 @@ impl Door {
             application,
             plugins,
             loaded,
-            key,
+            Places { key, off },
             (room, &variables),
             // No sound goes this way, so nothing may come later than it should.
             &RealtimeConfig::new(frames).with_patience(1),
@@ -236,6 +240,7 @@ mod tests {
                 rate,
                 frames,
                 key: None,
+                off: Vec::new(),
                 room: Room::default(),
                 variables: Vec::new(),
             };
