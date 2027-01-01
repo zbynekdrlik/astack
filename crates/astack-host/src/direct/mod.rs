@@ -229,6 +229,38 @@ mod tests {
         assert_eq!(Door::from_variable("x 128 1 file"), None);
     }
 
+    #[test]
+    fn a_door_has_a_length_and_a_rate() {
+        for (rate, frames) in [(0, 128), (48_000, 0)] {
+            let direct = Direct {
+                rate,
+                frames,
+                key: None,
+                room: Room::default(),
+                variables: Vec::new(),
+            };
+            let error = Door::open(Path::new("nowhere"), &[], &direct).err();
+            let error = error.expect("it cannot be").to_string();
+            assert!(error.contains("no length"), "{error}");
+        }
+    }
+
+    #[test]
+    fn who_refused_is_counted_from_one() {
+        let path = memory::create(4, false).expect("a file");
+        let door = Door {
+            file: path.to_path_buf(),
+            rate: 48_000,
+            frames: 4,
+            has_key: false,
+        };
+        let memory = Memory::open(&door).expect("it is there");
+        for (said, known) in [(0, None), (1, Some(0)), (3, Some(2))] {
+            (memory.plugins(Plugins::RefusedBy)).store(said, Ordering::Relaxed);
+            assert_eq!(refused_by(&memory), known);
+        }
+    }
+
     /// A gain is told only while there is sound that has one.
     #[test]
     fn the_sound_is_gone_half_a_second_after_its_last_block() {

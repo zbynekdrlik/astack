@@ -365,6 +365,7 @@ fn write(words: &[AtomicU64], sides: [&[f64]; 2]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     const FRAMES: usize = 4;
 
@@ -422,6 +423,44 @@ mod tests {
             assert_eq!(plugins.coming(1, &mut input), Some(3));
             assert_eq!(input[0], [1.0, 2.0, 3.0]);
         }
+    }
+
+    /// Words that different programs write lie apart, and nothing twice.
+    #[test]
+    fn everything_has_its_place() {
+        let heads = [
+            Sound::Newest as usize,
+            Plugins::Process as usize,
+            Keeps::Unsettled as usize,
+            BELL,
+        ];
+        assert_eq!(heads, [0, 16, 32, 48]);
+        assert_eq!([DONE, IS_SOUND, LATENCY, SINCE], [8, 9, 10, 11]);
+        // Two channels there and back, and the second input.
+        assert_eq!(lane_words(FRAMES, false), 16 + 16);
+        assert_eq!(lane_words(128, false), 16 + 2 * 128);
+        assert_eq!(lane_words(128, true), 16 + 3 * 128);
+        assert_eq!(bytes(128, true), 8 * (64 + 8 * 400));
+        let (_path, sound, _) = both(true);
+        let words = sound.words().len() as u64;
+        assert!(8 * words >= bytes(FRAMES, true) && words < 9999, "{words}");
+    }
+
+    #[test]
+    fn who_waits_sleeps_until_it_is_rung() {
+        let (_path, sound, plugins) = both(false);
+        let long = Duration::from_millis(50);
+        let begun = Instant::now();
+        // The system may wake it for nothing, but not as often as this.
+        for _ in 0..3 {
+            plugins.wait(plugins.rings(), long);
+        }
+        assert!(begun.elapsed() >= long);
+        let before = plugins.rings();
+        sound.ring();
+        let begun = Instant::now();
+        plugins.wait(before, Duration::from_secs(20));
+        assert!(begun.elapsed() < Duration::from_secs(10), "it was rung");
     }
 
     /// What is not given is silence, not what was there eight blocks ago.

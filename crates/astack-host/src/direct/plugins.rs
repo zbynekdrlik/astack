@@ -356,9 +356,10 @@ mod tests {
         let mut rig = Rig::new();
         let mut blocks = rig.blocks();
         let begun = Instant::now();
-        while begun.elapsed() < LOOK {
+        for _ in 0..3 {
             blocks.wait();
         }
+        assert!(begun.elapsed() >= LOOK);
         rig.hand();
         rig.sound.ring();
         let begun = Instant::now();

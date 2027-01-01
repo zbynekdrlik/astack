@@ -171,6 +171,21 @@ fn who_has_no_second_input_says_so() {
 }
 
 #[test]
+fn a_second_is_the_longest_delay() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut plugin = plugin(folder.path(), settings(0.5, RATE));
+    let open = |plugin: &Plugin| {
+        let plugins = std::slice::from_ref(plugin);
+        Door::open(helper(), plugins, &direct(None)).map(|_| ())
+    };
+    open(&plugin).expect("a second is fine");
+    let state = settings(0.5, RATE + 1).to_state();
+    plugin.state = Some(SavedState::new(state));
+    let error = open(&plugin).expect_err("it is too long");
+    assert!(matches!(error, HostError::TooLong { frames } if frames == RATE as usize + 1));
+}
+
+#[test]
 fn one_at_a_time_goes_through_a_door_and_the_next_one_goes_on() {
     let mut own = own(settings(0.5, 0), None);
     assert!(all(0.5)(&block(&mut own.chain, 1.0, 0.0, LONG)));

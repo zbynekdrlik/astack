@@ -238,6 +238,20 @@ mod tests {
         }
     }
 
+    /// The way back from a dry sound that stood in softer begins where that was.
+    #[test]
+    fn the_plug_ins_come_back_from_the_level_of_who_stood_in() {
+        let mut rig = Rig::new();
+        rig.cover.stand_in_at(0.25);
+        for _ in 0..3 {
+            rig.next(false, true, 6);
+        }
+        let (heard, dry) = rig.next(true, true, 6);
+        let way = [0.25, 0.5, 0.75, 1.0];
+        let due = std::array::from_fn(|at| dry[at] * (0.25 + 0.25 * way[at]));
+        assert_eq!(heard, due);
+    }
+
     #[test]
     fn without_the_plug_ins_the_last_sample_leads_over_to_the_dry_sound() {
         let mut rig = Rig::new();
