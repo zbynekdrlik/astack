@@ -255,6 +255,43 @@ impl std::fmt::Debug for Chain {
     }
 }
 
+/// What [`Chain::ask`] asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// As [`Chain::open_editor_without_focus`].
+    OpenEditorWithoutFocus {
+        /// The plugin.
+        slot: usize,
+    },
+    /// As [`Chain::close_editor`].
+    CloseEditor {
+        /// The plugin.
+        slot: usize,
+    },
+    /// As [`Chain::editor_window`].
+    EditorWindow {
+        /// The plugin.
+        slot: usize,
+    },
+    /// As [`Chain::set_host_bypass`]. Under a running realtime endpoint it takes effect at once,
+    /// also while the helper is at the editors it was asked for before.
+    SetHostBypass {
+        /// The plugin.
+        slot: usize,
+        /// Whether the host bypasses it.
+        enabled: bool,
+    },
+}
+
+/// What [`Chain::answer`] has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// It is done.
+    Done,
+    /// What [`Chain::editor_window`] returns.
+    EditorWindow(Option<u64>),
+}
+
 impl Chain {
     /// Starts a helper and loads the `slots`' plugins into it, in chain order. Each loaded
     /// instance restores its slot's state in place and then takes its bypass and host bypass,
@@ -1063,8 +1100,59 @@ impl Chain {
         Ok(remote::Session::new(notices_read, commands_write))
     }
 
+    /// Asks the helper and does not wait, so that the caller can look after the chain meanwhile.
+    /// The answers come from [`Chain::answer`], one for each, in the order of the questions.
+    /// Until all of them came, no other call that asks the helper may be made.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::Input`] for a slot the chain does not have, and a
+    /// [helper failure](crate::Chain#helper-failures).
+    pub fn ask(&mut self, ask: Ask) -> Result<(), Error> {
+        let request = match ask {
+            Ask::OpenEditorWithoutFocus { slot } => Request::OpenEditor {
+                slot,
+                activate: false,
+            },
+            Ask::CloseEditor { slot } => Request::CloseEditor { slot },
+            Ask::EditorWindow { slot } => Request::EditorWindow { slot },
+            Ask::SetHostBypass { slot, enabled } => Request::SetHostBypass { slot, enabled },
+        };
+        let result = self.helper.ask(request, self.timeouts.control);
+        self.noted(result)
+    }
+
+    /// The plugins that the helper's main thread and its processing thread are in, or were in
+    /// when it ended. An error names one of them, the main thread's first, which is at an editor
+    /// for as long as that opens.
+    #[must_use]
+    pub fn calling(&self) -> [Option<usize>; 2] {
+        self.helper.calling()
+    }
+
+    /// The next answer to what [`Chain::ask`] asked for, if it came.
+    ///
+    /// # Errors
+    ///
+    /// As the call fails that waits for the answer. With [`Error::Operation`] and
+    /// [`Error::Input`] the answers to the other questions still come.
+    pub fn answer(&mut self) -> Result<Option<Answer>, Error> {
+        let result = self.helper.answer();
+        match self.noted(result)? {
+            None => Ok(None),
+            Some(Response::Done | Response::Timing { .. }) => Ok(Some(Answer::Done)),
+            Some(Response::EditorWindow(window)) => Ok(Some(Answer::EditorWindow(window))),
+            Some(_) => Err(self.protocol_error()),
+        }
+    }
+
     fn request(&mut self, request: Request<'_>, timeout: Duration) -> Result<Response, Error> {
         let result = self.helper.request(request, timeout);
+        self.noted(result)
+    }
+
+    /// Lets go of the shared audio when the helper is gone.
+    fn noted<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
         if matches!(
             result,
             Err(Error::Protocol

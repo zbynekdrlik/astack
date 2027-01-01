@@ -71,13 +71,21 @@ impl Host {
         if !self.realtime_running {
             drop(self.processing.request(Command::Realtime(Realtime::Start)));
             self.realtime_running = true;
+            self.tell_what_can_be_bypassed();
         }
         Response::Done
+    }
+
+    fn tell_what_can_be_bypassed(&self) {
+        let slots = self.dry_paths.iter().zip(&self.dry_lines);
+        let can = slots.map(|(path, line)| path.is_some() && *line).collect();
+        self.meanwhile.runs(can);
     }
 
     pub(super) fn stop_realtime(&mut self) -> Response {
         if self.realtime_running {
             drop(self.processing.request(Command::Realtime(Realtime::Stop)));
+            self.meanwhile.runs(Vec::new());
             self.realtime_running = false;
         }
         Response::Done
@@ -97,7 +105,9 @@ impl Host {
             );
         }
         drop(self.processing.request(Command::Realtime(Realtime::Resync)));
-        match self.reset() {
+        let reset = self.reset();
+        self.tell_what_can_be_bypassed();
+        match reset {
             Response::Done => self.timing(),
             failed => failed,
         }
@@ -112,6 +122,7 @@ impl Host {
                     .request(Command::Realtime(Realtime::Install(None))),
             );
             self.processing.set_bell(None);
+            self.meanwhile.runs(Vec::new());
             self.realtime_installed = false;
             self.realtime_running = false;
         }

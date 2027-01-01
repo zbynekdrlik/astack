@@ -8,7 +8,7 @@ use astack_core::{Beside, Insert};
 use astack_dynamics::{Gate, GateSettings};
 use astack_eq::settings::{Equaliser, EqualiserSettings};
 use astack_graph::{
-    ChangeError, Control, DeviceId, Engine, Key, Layout, LayoutError, OutputId, Place, Plan,
+    ChangeError, Control, DeviceId, Engine, Feed, Key, Layout, LayoutError, OutputId, Place, Plan,
     StripId, WavError,
 };
 
@@ -946,7 +946,8 @@ fn a_file_is_played_on_command() {
         .expect("fine");
     assert_eq!(rig.run(&[], output, 9)[BLOCK * 8], 0.0);
     assert!(feed.write([0.1; 2]) && feed.write([0.5; 2]));
-    rig.run(&[], output, 1);
+    // For 100 ms more may come.
+    rig.run(&[], output, 76);
     assert_eq!(rig.control.played(player), from + 1);
 }
 
@@ -1188,7 +1189,7 @@ fn nothing_of_the_next_file_is_used_up_by_the_end_of_the_last_one() {
             .expect("fine");
         let heard = rig.run(&[], output, 15);
         assert!(heard.contains(&1000.0), "left {left}");
-        if left >= 200 {
+        if left >= 479 {
             assert!(heard[100] > 0.15 && heard[100] < 0.25, "it goes out");
         }
         let first = heard
@@ -1332,4 +1333,217 @@ fn a_chain_may_be_taken_a_block_later() {
     rig.time += 10 * u64::from(RATE);
     let heard = rig.run(&[], output, 4);
     assert_eq!(heard, vec![0.0; 4 * BLOCK]);
+}
+
+/// A player of ones at full gain, with so many frames fed, and what is heard of it.
+struct Ones {
+    rig: Rig,
+    player: StripId,
+    output: OutputId,
+    feed: Feed,
+    heard: Vec<f64>,
+}
+
+impl Ones {
+    fn new() -> Self {
+        Self::with_room(100_000)
+    }
+
+    fn with_room(frames: usize) -> Self {
+        let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+        let (player, feed) = layout.player(frames);
+        let output = layout.output(player.at(Place::In), None);
+        let mut rig = rig(layout);
+        rig.control.change().play(player, 0).give().expect("fine");
+        Self {
+            rig,
+            player,
+            output,
+            feed,
+            heard: vec![0.0],
+        }
+    }
+
+    fn feed(&mut self, frames: usize) {
+        for _ in 0..frames {
+            assert!(self.feed.write([1.0; 2]));
+        }
+    }
+
+    fn run(&mut self, blocks: usize) -> Vec<f64> {
+        let heard = self.rig.run(&[], self.output, blocks);
+        self.heard.extend_from_slice(&heard);
+        heard
+    }
+
+    /// The largest step from one sample to the next.
+    fn step(&self) -> f64 {
+        let steps = self.heard.windows(2).map(|two| (two[1] - two[0]).abs());
+        steps.fold(0.0, f64::max)
+    }
+
+    fn counts(&self) -> (u64, u64) {
+        let control = &self.rig.control;
+        (control.played(self.player), control.dry(self.player))
+    }
+}
+
+/// The smallest step with which 480 frames go from nothing to all.
+const FADE: f64 = 1.0 / 480.0 + 1e-12;
+
+/// A page that plays into the hall loses its connection and comes back.
+#[test]
+fn a_feed_that_breaks_off_is_no_click_and_neither_is_its_return() {
+    for fed in [1000, 1023, 1024, 5000, 5001] {
+        let mut ones = Ones::new();
+        ones.feed(fed);
+        let blocks = fed / BLOCK + 10;
+        ones.run(blocks);
+        assert!(ones.heard.contains(&1.0), "{fed}");
+        assert_eq!(ones.heard[fed], 0.0, "{fed}: out with its last frame");
+        let dry = (blocks * BLOCK - fed) as u64;
+        assert_eq!(ones.counts(), (fed as u64, dry));
+        for _ in 0..3 {
+            ones.feed(1920);
+            ones.run(15);
+        }
+        assert_eq!(ones.heard.last(), Some(&1.0));
+        // It waited for the second piece.
+        assert_eq!(ones.counts(), (fed as u64 + 30 * 128, dry + 15 * 128));
+        assert!(ones.step() <= FADE, "{fed}: {}", ones.step());
+    }
+}
+
+/// A feed that is hardly ahead is heard too, and stays ahead then.
+#[test]
+fn a_feed_in_small_pieces_is_heard_without_a_click() {
+    for piece in [1, 3, 8, 15, 38, 70].map(|blocks| blocks * BLOCK) {
+        for ahead in [0, 72, 300, 400, 1000] {
+            let mut ones = Ones::new();
+            ones.feed(ahead);
+            for _ in 0..40_000 / piece {
+                ones.feed(piece);
+                ones.run(piece / BLOCK);
+            }
+            let end = ones.heard.len() - 10_000;
+            let least = ones.heard[end..].iter().copied().fold(1.0, f64::min);
+            assert_eq!(least, 1.0, "{piece}, {ahead} ahead");
+            assert!(ones.step() <= FADE, "{piece}, {ahead}: {}", ones.step());
+        }
+    }
+}
+
+/// What is left of a file after a hole is played to its end, however short it is.
+#[test]
+fn the_rest_of_a_file_does_not_wait_for_more() {
+    for (rest, most) in [(1, 0.0), (480, 0.0), (700, 220.0 / 480.0), (960, 1.0)] {
+        let mut ones = Ones::new();
+        ones.feed(1000);
+        ones.run(10);
+        ones.feed(rest);
+        let heard = ones.run(74);
+        assert!(heard.iter().all(|x| *x == 0.0), "more may come");
+        let heard = ones.run(12);
+        assert_eq!(ones.counts().0, 1000 + rest as u64);
+        let peak = heard.iter().copied().fold(0.0, f64::max);
+        assert!((peak - most).abs() < 1e-9, "{rest}: {peak}");
+        assert!(ones.step() <= FADE, "{rest}: {}", ones.step());
+    }
+}
+
+/// With little room there is less to go out over, and it is heard all the same.
+#[test]
+fn a_player_with_little_room_is_heard() {
+    for room in [256, 480, 512, 600, 1500] {
+        let mut ones = Ones::with_room(room);
+        for _ in 0..200 {
+            let fits = ones.feed.room();
+            ones.feed(fits);
+            ones.run(1);
+        }
+        let end = ones.heard.len() - 100 * BLOCK;
+        assert!(ones.heard[end..].iter().all(|x| *x == 1.0), "{room}");
+        ones.run(20);
+        assert_eq!(ones.heard.last(), Some(&0.0));
+        let fade = (room / 4).min(480) as f64;
+        let step = ones.step();
+        assert!(step <= 1.0 / fade + 1e-12, "{room}: {step}");
+    }
+}
+
+/// The first frames of the next file come while many of the last one are left.
+#[test]
+fn what_is_passed_over_does_not_hide_that_something_came() {
+    let mut ones = Ones::new();
+    ones.feed(3000);
+    ones.run(10);
+    let player = ones.player;
+    ones.rig.control.change().stop(player).give().expect("fine");
+    ones.run(100);
+    let from = ones.feed.written();
+    ones.feed(BLOCK);
+    let change = &mut ones.rig.control;
+    change.change().play(player, from).give().expect("fine");
+    ones.run(1);
+    assert_eq!(ones.counts().0, from, "more may come");
+}
+
+/// After a hole, however long, it comes in when the next piece will be there
+/// before it has to go out again.
+#[test]
+fn it_comes_in_again_when_it_is_far_enough_ahead() {
+    for (piece, room, pieces) in [
+        (900, 100_000, 3),
+        (960, 100_000, 3),
+        (1000, 100_000, 2),
+        // There is no room for more.
+        (5000, 5000, 1),
+    ] {
+        for hole in [20, 200] {
+            let mut ones = Ones::with_room(room);
+            ones.feed(1000);
+            ones.run(hole);
+            for _ in 1..pieces {
+                ones.feed(piece);
+                let heard = ones.run(5);
+                assert!(heard.iter().all(|x| *x == 0.0), "{piece}, {hole}");
+            }
+            ones.feed(piece);
+            assert!(ones.run(5)[1] > 0.0, "{piece}, {hole}");
+        }
+    }
+}
+
+/// A piece and 5 ms have room, and no more.
+#[test]
+fn a_steady_feed_with_little_room_does_not_go_out_again_and_again() {
+    for (room, piece) in [(1920, 1024), (3000, 1920), (5000, 2944), (6000, 3968)] {
+        for begin in 0..4 {
+            let mut ones = Ones::with_room(room);
+            ones.feed(begin * 200);
+            for block in 0..3000 {
+                if (block * BLOCK) % piece < BLOCK {
+                    let fits = ones.feed.room().min(piece);
+                    ones.feed(fits);
+                }
+                ones.run(1);
+            }
+            let end = ones.heard.len() - 100_000;
+            let least = ones.heard[end..].iter().copied().fold(1.0, f64::min);
+            assert_eq!(least, 1.0, "{room}, {piece}, {begin}");
+            assert!(ones.step() <= FADE, "{room}, {piece}: {}", ones.step());
+        }
+    }
+}
+
+/// The block falls into the moment in which a short file is written.
+#[test]
+fn a_short_file_that_is_just_being_written_begins_at_once() {
+    let mut ones = Ones::new();
+    ones.feed(100);
+    ones.run(1);
+    ones.feed(4700);
+    let heard = ones.run(50);
+    assert!(heard[1] > 0.0);
+    assert_eq!(ones.counts().0, 4800);
 }

@@ -237,13 +237,7 @@ impl Helper {
         request: Request<'_>,
         timeout: Duration,
     ) -> Result<Response, Error> {
-        let slot = request.slot();
-        if !self.valid_slot(slot) {
-            return Err(Error::Input {
-                slot,
-                error: plughost_core::InputError::Slot,
-            });
-        }
+        self.check_request(&request)?;
         // Only the requests that go through the slots one at a time report progress.
         let progresses =
             self.remote || matches!(request, Request::Load { .. } | Request::PrepareAudio { .. });
@@ -258,6 +252,41 @@ impl Helper {
                 response => break response,
             }
         };
+        self.settled(response)
+    }
+
+    fn check_request(&self, request: &Request<'_>) -> Result<(), Error> {
+        let slot = request.slot();
+        if !self.valid_slot(slot) {
+            return Err(Error::Input {
+                slot,
+                error: plughost_core::InputError::Slot,
+            });
+        }
+        Ok(())
+    }
+
+    /// Sends a request and does not wait for its reply, which [`Helper::answer`] has.
+    pub(crate) fn ask(&mut self, request: Request<'_>, timeout: Duration) -> Result<(), Error> {
+        self.check_request(&request)?;
+        self.send(request, timeout)
+    }
+
+    /// The reply to the first request of [`Helper::ask`] that has none yet, if it came.
+    pub(crate) fn answer(&mut self) -> Result<Option<Response>, Error> {
+        match self.transport.receive(Duration::from_millis(1)) {
+            Ok(Ok(Incoming::Response(Response::Progress))) | Err(Stopped::TimedOut) => Ok(None),
+            Ok(Ok(Incoming::Response(response))) => self.settled(response).map(Some),
+            Ok(_) => {
+                self.kill(FailureKind::Protocol);
+                Err(Error::Protocol)
+            }
+            Err(Stopped::Closed) => Err(self.ended()),
+        }
+    }
+
+    /// What a reply says, as a result.
+    fn settled(&mut self, response: Response) -> Result<Response, Error> {
         match response {
             Response::Failed { slot, failure } => {
                 self.check_slot(slot)?;
@@ -469,6 +498,13 @@ impl Helper {
             }
             None => Ok(None),
         }
+    }
+
+    /// The slots the helper's main thread and its processing thread are calling, or were when it
+    /// died.
+    pub(crate) fn calling(&self) -> [Option<usize>; 2] {
+        let slot = |caller| self.shared.as_ref()?.activity.slot(caller);
+        [slot(Caller::Main), slot(Caller::Processing)]
     }
 
     /// The slot the helper was calling when it died or stopped responding. The thread serving

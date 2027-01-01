@@ -40,8 +40,8 @@ use vst3::Steinberg::{
 use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 
 use crate::{
-    CRASH, HANG, LEARNED, LEARNS, LONGER, RESTLESS, SAID, SAYS, SILENT, SPOIL, STATE_BYTES,
-    Settings, stalled,
+    CRASH, HANG, LEARNED, LEARNS, LONGER, OPENING, RESTLESS, SAID, SAYS, SILENT, SPOIL,
+    STATE_BYTES, Settings, stalled,
 };
 
 const CLASS: TUID = uid(0x736D_6978, 0x6572_2074, 0x6573_7420, 0x706C_7567);
@@ -60,13 +60,18 @@ fn int(value: impl TryInto<i32>) -> i32 {
     value.try_into().unwrap_or(-1)
 }
 
-/// Notes that the plug-in says its settings, if a test wants to know it.
-fn note_said() {
-    if let Some(file) = std::env::var_os(SILENT) {
+/// Comes back when the file is gone that the variable names.
+fn wait_while(variable: &str) {
+    if let Some(file) = std::env::var_os(variable) {
         while Path::new(&file).exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+/// Notes that the plug-in says its settings, if a test wants to know it.
+fn note_said() {
+    wait_while(SILENT);
     if let Some(file) = std::env::var_os(SAID)
         && let Ok(mut file) = File::options().create(true).append(true).open(file)
     {
@@ -561,6 +566,7 @@ impl IEditControllerTrait for Effect {
     }
 
     unsafe fn createView(&self, _name: FIDString) -> *mut IPlugView {
+        wait_while(OPENING);
         #[cfg(windows)]
         if with_window() {
             let gain = Gain {
