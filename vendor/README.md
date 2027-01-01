@@ -35,8 +35,12 @@ its answers:
 - `src/process/realtime.rs`: where a source is installed, `work` asks that one
   instead of the ring, a quantum at a time with the commands in between.
 
+Where Windows' service for sound (MMCSS) is switched off, as on a computer whose
+DAWs it troubles, the worker becomes time critical instead of running like any
+other thread (`src/process/realtime/schedule.rs`).
+
 The tests of a chain within the block (`astack-host`, `tests/direct.rs`) notice
-when it gets lost.
+when either gets lost.
 
 ## plughost 0.6.2
 

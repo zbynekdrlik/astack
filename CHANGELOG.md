@@ -2,6 +2,15 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.19.1
+
+No sound changes.
+
+- Plug-ins are computed before all ordinary threads on a Windows whose service for sound (MMCSS) is switched off too, as on a computer whose DAWs it troubles (#33). The thread is time critical there; before, it ran like any other and only a warning said so. It holds for every chain, a `LiveChain` too.
+- `astack-probe direct`: its sound thread does the same, and `--slow 20` lets the clock go 20 times slower, so that the time of every block is seen and not only that it was missed.
+
+What to do: nothing. An application's own sound thread needs the same where no driver gives it a priority.
+
 ## 0.19.0
 
 No sound changes. New is `astack-graph`, the graph of a mixer (#34), for the hall's mixer first.

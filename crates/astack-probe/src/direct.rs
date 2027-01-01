@@ -42,6 +42,10 @@ pub struct DirectArgs {
     /// has much to do
     #[arg(long, default_value_t = 0)]
     busy: usize,
+    /// The clock goes so many times slower, so a block that takes longer than its
+    /// own time is waited for too, and its time is among the numbers
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    slow: u32,
 }
 
 /// Chains are counted from 1 on, as they are printed, and plug-ins from 0 on, as
@@ -125,12 +129,20 @@ fn length(args: &DirectArgs) -> Duration {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn go_before_others() {
-    use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+    use windows::Win32::System::Threading::{
+        AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority,
+        THREAD_PRIORITY_TIME_CRITICAL,
+    };
     let mut task = 0;
     // SAFETY: the name is a constant, and the number is written during the call.
     let gone = unsafe { AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut task) };
     if let Err(error) = gone {
-        println!("the sound thread runs like any other: {error}");
+        println!("without Windows' service for sound: {error}");
+        // SAFETY: the handle of the calling thread is always valid.
+        match unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } {
+            Ok(()) => println!("the sound thread goes before others by itself, time critical"),
+            Err(error) => println!("the sound thread runs like any other: {error}"),
+        }
     }
 }
 
@@ -143,7 +155,7 @@ fn go_before_others() {}
 fn play(args: &DirectArgs, mut chains: Vec<DirectChain>) -> Vec<Duration> {
     go_before_others();
     let sound = live::noise(args.rate);
-    let length = length(args);
+    let length = length(args) * args.slow;
     let all = args.seconds as usize * args.rate as usize;
     let blocks = all.div_ceil(args.frames);
     let mut took = Vec::with_capacity(blocks);
@@ -182,6 +194,9 @@ fn print(args: &DirectArgs, took: &[Duration], keepers: &[Keeper]) {
         let place = (took.len() as f64 * share) as usize;
         micros(took[place.min(took.len() - 1)])
     };
+    if args.slow > 1 {
+        println!("the clock goes {} times slower", args.slow);
+    }
     println!(
         "{} blocks of {} frames, {:.0} us each, {} % of it for the plug-ins, {} busy threads",
         took.len(),
