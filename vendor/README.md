@@ -71,7 +71,7 @@ that play nothing after a new start, so `RealtimeEndpoint::generation` tells of 
   `Chain::calling`, which plug-ins its two threads are in.
 - `src/helper.rs`, `src/chain.rs` and `src/errors.rs`: an answer that does not come
   in time leaves the helper as it is when that was asked for, and is thrown away
-  when it comes (#51): `Chain::set_patient`, `is_behind`, `is_free`, `tell` and
+  when it comes (#51): `Chain::set_patient`, `is_behind`, `catches_up`, `is_free`, `tell` and
   `Error::Busy`.
 - `src/scan/mod.rs`: `Scanner::inspect_controlled`, a look into a file in the
   background that can be stopped, so that the end of a program does not wait for a
