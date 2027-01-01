@@ -43,8 +43,6 @@ const PAUSE: f64 = 0.1;
 /// Words in fewer blocks than this count as if they were in so many, so that a
 /// thump in a pause is not as loud as speech.
 const FEW: u32 = 100;
-/// So many blocks of 400 ms are in three seconds, one from every part on.
-const BLOCKS: usize = SHORT_TERM - MOMENTARY + 1;
 /// Filter states below this are zero; smaller numbers are slow.
 const NOTHING: f64 = 1e-30;
 
@@ -111,6 +109,10 @@ fn flush(x: f64) -> f64 {
 /// A broken sample, which would stay in the filters, is none.
 fn whole(x: f64) -> f64 {
     if x.abs() <= LIMIT { x } else { 0.0 }
+}
+
+fn is_over(value: f64, gate: f64) -> bool {
+    value.max(gate) != gate
 }
 
 /// Measures the loudness of one stereo sound over the last 400 ms and over the
@@ -218,10 +220,10 @@ impl LoudnessWindow {
         let blocks = self.blocks();
         let heard = || {
             let blocks = blocks.iter().copied();
-            blocks.filter(|energy| self.mean(*energy, MOMENTARY) > NOTHING_SAID)
+            blocks.filter(|energy| is_over(self.mean(*energy, MOMENTARY), NOTHING_SAID))
         };
         let sum = |gate: f64| {
-            let words = heard().filter(|energy| *energy > gate);
+            let words = heard().filter(|energy| is_over(*energy, gate));
             words.fold((0.0, 0), |(sum, count), energy| (sum + energy, count + 1))
         };
         let (all, count) = sum(0.0);
@@ -230,9 +232,10 @@ impl LoudnessWindow {
         (self.whole == SHORT_TERM && many > 0).then_some(loud)
     }
 
-    /// The energy of each 400 ms in the last three seconds, the newest first.
-    fn blocks(&self) -> [f64; BLOCKS] {
-        let mut blocks = [0.0; BLOCKS];
+    /// The energy of each 400 ms in the last three seconds, one from every part
+    /// on, the newest first. Behind the last whole one there is silence.
+    fn blocks(&self) -> [f64; SHORT_TERM] {
+        let mut blocks = [0.0; SHORT_TERM];
         let mut energy: f64 = self.newest().take(MOMENTARY - 1).sum();
         let ends = self.newest().skip(MOMENTARY - 1);
         for ((block, newest), oldest) in blocks.iter_mut().zip(self.newest()).zip(ends) {
