@@ -9,7 +9,7 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -855,4 +855,144 @@ fn a_switch_does_not_wait_for_a_start_and_holds_after_it() {
         keeper.set_plugin_on(0, true).expect("it is there");
         until(&mut chain, 1.0, all(0.5));
     }
+}
+
+/// A display in memory, for the windows of plug-ins on Linux. Windows has its
+/// own.
+struct Display {
+    #[cfg(not(windows))]
+    server: Child,
+    variables: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+}
+
+impl Display {
+    #[cfg(windows)]
+    fn new() -> Self {
+        let variables = vec![(astack_testplug::WINDOW.into(), "1".into())];
+        Self { variables }
+    }
+
+    #[cfg(not(windows))]
+    fn new() -> Self {
+        let mut server = Command::new("Xvfb")
+            .args(["-displayfd", "1", "-screen", "0", "800x600x24"])
+            .args(["-nolisten", "tcp"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|error| panic!("Xvfb, of the package xvfb: {error}"));
+        let mut number = String::new();
+        let said = server.stdout.take().expect("it is piped");
+        (BufReader::new(said).read_line(&mut number)).expect("it says its number");
+        let variables = vec![("DISPLAY".into(), format!(":{}", number.trim()).into())];
+        Self { server, variables }
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for Display {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+/// A chain of two, with a file: as long as it is there, a plug-in whose window
+/// is asked for does not come back.
+struct Opens {
+    chain: DirectChain,
+    keeper: Keeper,
+    opening: PathBuf,
+    _display: Display,
+    _folder: tempfile::TempDir,
+}
+
+fn opens() -> Opens {
+    let display = Display::new();
+    let folder = tempfile::tempdir().expect("a folder");
+    let first = plugin(folder.path(), settings(0.5, 0));
+    let second = Plugin {
+        state: Some(SavedState::new(settings(0.25, 0).to_state())),
+        ..first.clone()
+    };
+    let opening = folder.path().join("opening");
+    std::fs::write(&opening, "").expect("it is a file");
+    let mut direct = direct(None);
+    direct.variables.clone_from(&display.variables);
+    let told = (astack_testplug::OPENING.into(), (&opening).into());
+    direct.variables.push(told);
+    let (door, keeper) = Door::open(helper(), &[first, second], &direct).expect("it opens");
+    let mut chain = DirectChain::enter(&door).expect("nobody is in it");
+    chain.stand_in_at(0.75);
+    until(&mut chain, 1.0, all(0.125));
+    Opens {
+        chain,
+        keeper,
+        opening,
+        _display: display,
+        _folder: folder,
+    }
+}
+
+/// The engineer opens the equaliser of a microphone, and it hangs just then.
+#[test]
+fn a_chain_is_looked_after_while_a_window_opens() {
+    let mut own = opens();
+    std::thread::scope(|scope| {
+        let opened = scope.spawn(|| own.keeper.open_window(0).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        event(&mut own.chain, HANG, 1.0, 0.0, Duration::from_millis(5));
+        let how = told(&own.keeper, |event| match event {
+            Event::Failed { how, .. } => Some(how),
+            _ => None,
+        });
+        let took = start.elapsed();
+        // For the next process, and for this one's opening if nobody ended it.
+        std::fs::remove_file(&own.opening).expect("it was there");
+        assert_eq!(how, Failure::Hung);
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        let opened = opened.join().expect("it comes back");
+        assert!(matches!(opened, Err(HostError::Down)), "{opened:?}");
+        until(&mut own.chain, 1.0, all(0.125));
+    });
+}
+
+#[test]
+fn a_plug_in_is_switched_while_a_window_opens() {
+    let mut own = opens();
+    std::thread::scope(|scope| {
+        let opened = scope.spawn(|| own.keeper.open_window(0).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(300));
+        // Further ones too, and the last one holds.
+        for on in [false, true, false] {
+            let start = Instant::now();
+            own.keeper.set_plugin_on(1, on).expect("it is there");
+            until(&mut own.chain, 1.0, all(if on { 0.125 } else { 0.5 }));
+            let took = start.elapsed();
+            if took > Duration::from_secs(2) {
+                std::fs::remove_file(&own.opening).expect("it was there");
+                panic!("it waited for the window: {took:?}");
+            }
+        }
+        // What can wait is answered after it.
+        let saved = scope.spawn(|| own.keeper.save().map(|states| states.len()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!opened.is_finished() && !saved.is_finished());
+        std::fs::remove_file(&own.opening).expect("it was there");
+        let opened = opened.join().expect("it comes back");
+        assert_eq!(opened.is_ok(), cfg!(windows), "{opened:?}");
+        assert!(matches!(saved.join().expect("it comes back"), Ok(2)));
+        // Nothing is done twice: it is off all the time.
+        for _ in 0..50 {
+            assert!(all(0.5)(&block(&mut own.chain, 1.0, 0.0, LONG)));
+        }
+        own.keeper.set_plugin_on(1, true).expect("it is there");
+        until(&mut own.chain, 1.0, all(0.125));
+    });
+    assert!(
+        own.keeper
+            .events()
+            .all(|event| !matches!(event, Event::Failed { .. }))
+    );
 }

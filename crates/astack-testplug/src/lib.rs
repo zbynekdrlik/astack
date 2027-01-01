@@ -60,6 +60,10 @@ pub const SAID: &str = "ASTACK_TESTPLUG_SAID";
 /// settings to nobody and does not answer whoever asks for them.
 pub const SILENT: &str = "ASTACK_TESTPLUG_SILENT";
 
+/// The variable with a file: as long as it is there, the plug-in does not come
+/// back from the host that asks for its window, whether it has one or not.
+pub const OPENING: &str = "ASTACK_TESTPLUG_OPENING";
+
 /// A sample at which the plug-in takes `milliseconds` longer, up to 999.
 #[must_use]
 pub fn stall(milliseconds: u16) -> f64 {
