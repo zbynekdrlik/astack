@@ -36,6 +36,15 @@ const HIT_COUNTS: f64 = 2.0;
 const SILENCE: f64 = -120.0;
 /// From this loudness on, over 400 ms, somebody speaks or sings, in LUFS.
 const VOICE: f64 = -40.0;
+/// The gates of the standard: this loudness and under it is nothing, in LUFS,
+/// and what has less than a tenth of the mean energy is a pause.
+const NOTHING_SAID: f64 = -70.0;
+const PAUSE: f64 = 0.1;
+/// Words in fewer blocks than this count as if they were in so many, so that a
+/// thump in a pause is not as loud as speech.
+const FEW: u32 = 100;
+/// So many blocks of 400 ms are in three seconds, one from every part on.
+const BLOCKS: usize = SHORT_TERM - MOMENTARY + 1;
 /// Filter states below this are zero; smaller numbers are slow.
 const NOTHING: f64 = 1e-30;
 
@@ -192,6 +201,46 @@ impl LoudnessWindow {
             (count + 1, sum + energy)
         });
         (count >= SHORT_TERM / 3).then(|| self.mean(energy, count))
+    }
+
+    /// Of the words in the last three seconds, in LUFS, as loud as BS.1770 says
+    /// of a whole programme: of its blocks of 400 ms those at -70 LUFS and under
+    /// and those more than 10 LU under the mean are left out. So speech with its
+    /// pauses has the loudness that is measured of it afterwards, which
+    /// [`LoudnessWindow::short_term`] lies under by half a LU to three. Less than
+    /// a second of sound counts as if it lasted one. `None` before there was so
+    /// much, and for silence.
+    ///
+    /// Unlike for [`LoudnessWindow::voice`] it does not matter how loud somebody
+    /// speaks; whether anybody does it does not say.
+    #[must_use]
+    pub fn words(&self) -> Option<f64> {
+        let blocks = self.blocks();
+        let heard = || {
+            let blocks = blocks.iter().copied();
+            blocks.filter(|energy| self.mean(*energy, MOMENTARY) > NOTHING_SAID)
+        };
+        let sum = |gate: f64| {
+            let words = heard().filter(|energy| *energy > gate);
+            words.fold((0.0, 0), |(sum, count), energy| (sum + energy, count + 1))
+        };
+        let (all, count) = sum(0.0);
+        let (words, many) = sum(PAUSE * all / f64::from(count));
+        let loud = self.mean(words / f64::from(many.max(FEW)), MOMENTARY);
+        (self.whole == SHORT_TERM && many > 0).then_some(loud)
+    }
+
+    /// The energy of each 400 ms in the last three seconds, the newest first.
+    fn blocks(&self) -> [f64; BLOCKS] {
+        let mut blocks = [0.0; BLOCKS];
+        let mut energy: f64 = self.newest().take(MOMENTARY - 1).sum();
+        let ends = self.newest().skip(MOMENTARY - 1);
+        for ((block, newest), oldest) in blocks.iter_mut().zip(self.newest()).zip(ends) {
+            energy += oldest;
+            *block = energy;
+            energy -= newest;
+        }
+        blocks
     }
 
     /// Over the last 400 ms, in LUFS, as it is without a single hit: a clap, a

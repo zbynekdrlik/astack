@@ -2,6 +2,15 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.16.0
+
+No sound changes, and `astack-rider` gives the same gains for the same numbers. New is the number it should be told for speech (#23).
+
+- `astack-loudness`: `LoudnessWindow::words()` is the loudness of the words in the last three seconds, with the gates of BS.1770, so a pause between them does not count, however loud somebody speaks. It costs no more memory.
+- `astack-rider`: told the short-term loudness, which has the pauses in it, speech ends louder than its range by EBU R 128: in 9 read sermons by 0.4 to 1 LU, in 8 live ones by 0.4 to 3.3. Told `words()` it is at most 0.2 in the read ones and at most 2.2 in the live ones, where the speaker shouts and whispers and the rider leaves some of that.
+
+What to do: hand `Rider::second` the `words()` of the speaker instead of `short_term()` while it is told speech; music stays with `short_term()`. Speech becomes softer by the difference, so a range that was moved to make up for it goes back to what is wanted. A loudness that is compared with another one, as the speaker's with the whole stream, should be of the same kind on both sides.
+
 ## 0.15.0
 
 No sound changes, but the gains of `astack-rider` do where somebody becomes much louder without a pause (#23).

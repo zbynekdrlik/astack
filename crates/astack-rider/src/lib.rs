@@ -9,6 +9,10 @@
 //! hand is the application's matter too.
 //!
 //! Speech and music have a range each, not a number. Within it nothing moves.
+//! The range of speech is that of EBU R 128 when it is told the loudness of the
+//! words (`LoudnessWindow::words` of `astack-loudness`). The short-term loudness
+//! has the pauses in it, and who is led by that ends louder by half a LU to
+//! three, each speaker by another amount.
 //!
 //! - **Speech** is judged by its last 30 seconds, gaps between the words left
 //!   out, and led back at 0.2 dB a second up and 0.3 down. When it begins after
@@ -239,8 +243,8 @@ impl Rider {
 
     /// To be called once a second. Takes what is happening, nothing for what
     /// should not move the gain (applause, a video, all muted), and the
-    /// loudness of the last three seconds (short-term) before the gain, in
-    /// LUFS. Gives the gain in dB.
+    /// loudness of the last three seconds before the gain, in LUFS: of speech
+    /// that of its words, of music the short-term one. Gives the gain in dB.
     ///
     /// After a change the first two seconds are left out, as that loudness still
     /// holds the sound before it; a flicker as short as that changes nothing. Somebody
