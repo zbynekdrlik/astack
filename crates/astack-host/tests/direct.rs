@@ -433,6 +433,21 @@ fn chains_of_other_programs_compute_beside_each_other_and_end_alone() {
     }
     assert!(begun.elapsed() < LONG, "nobody waits for the dead");
     until(&mut chains[1], 1.0, all(0.5));
+
+    // The next door clears away what the killed one left behind, and nothing of
+    // those that live.
+    let file = |program: &Program| {
+        let door = serde_json::to_value(&program.door).expect("it is text");
+        PathBuf::from(door["file"].as_str().expect("a path"))
+    };
+    drop(chains.remove(0));
+    let begun = Instant::now();
+    while file(&programs[0]).exists() {
+        assert!(begun.elapsed() < LONG, "it stays for ever");
+        drop(own(settings(0.5, 0), None));
+    }
+    assert!(programs[1..].iter().all(|program| file(program).exists()));
+    until(&mut chains[0], 1.0, all(0.5));
 }
 
 /// The highest priority among the threads of the program that is called `name`.
