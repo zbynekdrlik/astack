@@ -1,10 +1,11 @@
 //! The way of the sound to the plug-ins and back, wherever they are at home.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use astack_core::Choice;
 
-use crate::direct::{Keeps, Memory, Sound};
+use crate::direct::{Keeps, Memory, Pulse, Sound};
 use crate::gather::Single;
 use crate::here::Here;
 use crate::rack::Far;
@@ -126,11 +127,16 @@ impl Shared {
     }
 
     /// Takes what the program with the sound says.
-    pub(crate) fn listen(&self) {
+    pub(crate) fn listen(&self, pulse: &mut Pulse, now: Instant) {
         if let Some(memory) = &self.far {
             let said = |word| memory.sound(word).load(Ordering::Relaxed);
             self.dry.store(said(Sound::Dry), Ordering::Relaxed);
-            self.gain.store(said(Sound::Gain), Ordering::Relaxed);
+            let gain = if pulse.is_there(memory, now) {
+                said(Sound::Gain)
+            } else {
+                f64::NAN.to_bits()
+            };
+            self.gain.store(gain, Ordering::Relaxed);
         }
     }
 }

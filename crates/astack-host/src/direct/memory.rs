@@ -202,10 +202,6 @@ impl Memory {
         }
     }
 
-    pub(super) fn frames(&self) -> usize {
-        self.frames
-    }
-
     fn words(&self) -> &[AtomicU64] {
         let (first, bytes) = (self.map.as_mut_ptr(), self.map.len());
         // SAFETY: a mapping begins with a page, so its words are aligned, lives
@@ -253,22 +249,27 @@ impl Memory {
         &self.words()[from..from + words]
     }
 
-    /// Hands block `number` over, up to [`frames`](Self::frames) long; they are
-    /// counted from 1. False when the plug-ins are so far behind that there is
-    /// no room: then this one is lost to them.
+    /// Hands block `number` over; they are counted from 1. False when it is
+    /// longer than a lane, or the plug-ins are so far behind that there is no
+    /// room: then this one is lost to them, and they are told so by its number.
     pub(super) fn hand(&self, number: u64, sound: [&[f64]; 2], key: [&[f64]; 2]) -> bool {
         let lane = self.lane(number);
+        let frames = sound[0].len();
         let is_free = self.plugins(Plugins::Finished).load(Ordering::Acquire) + LANES >= number;
-        if is_free {
-            write(&lane[SOUND..SOUND + self.frames], sound);
+        let is_taken = is_free && frames <= self.frames;
+        if is_taken {
+            write(&lane[SOUND..SOUND + frames], sound);
             if self.has_key {
-                write(&lane[SOUND + self.frames..SOUND + 2 * self.frames], key);
+                write(
+                    &lane[SOUND + self.frames..SOUND + self.frames + frames],
+                    key,
+                );
             }
-            lane[FRAMES].store(sound[0].len() as u64, Ordering::Relaxed);
+            lane[FRAMES].store(frames as u64, Ordering::Relaxed);
             lane[HANDED].store(number, Ordering::Release);
         }
         self.sound(Sound::Newest).store(number, Ordering::Release);
-        is_free
+        is_taken
     }
 
     /// The plug-ins' process takes block `number` and says how long it is.
@@ -353,8 +354,10 @@ fn frame(word: &AtomicU64) -> [f32; 2] {
     ]
 }
 
-fn write(words: &[AtomicU64], [left, right]: [&[f64]; 2]) {
-    for (word, (left, right)) in words.iter().zip(left.iter().zip(right)) {
+/// Writes all of `words`; where there is no sound, silence.
+fn write(words: &[AtomicU64], sides: [&[f64]; 2]) {
+    let [left, right] = sides.map(|side| side.iter().chain(std::iter::repeat(&0.0)));
+    for (word, (left, right)) in words.iter().zip(left.zip(right)) {
         word.store(bits([*left as f32, *right as f32]), Ordering::Relaxed);
     }
 }
@@ -418,6 +421,27 @@ mod tests {
             // What was handed over is still as it was: each way has a place.
             assert_eq!(plugins.coming(1, &mut input), Some(3));
             assert_eq!(input[0], [1.0, 2.0, 3.0]);
+        }
+    }
+
+    /// What is not given is silence, not what was there eight blocks ago.
+    #[test]
+    fn a_key_that_is_too_short_goes_on_in_silence() {
+        let (_path, sound, plugins) = both(true);
+        let block = [1.0; FRAMES];
+        for (number, key) in [
+            (1, &block[..]),
+            (1 + LANES, &block[..2]),
+            (1 + 2 * LANES, &[]),
+        ] {
+            (plugins.plugins(Plugins::Finished)).store(number - 1, Ordering::Relaxed);
+            assert!(sound.hand(number, [&block, &block], [key, key]));
+            let mut input = room(4);
+            plugins.coming(number, &mut input);
+            let mut expected = vec![0.0; FRAMES];
+            expected[..key.len()].fill(1.0);
+            assert_eq!(input[2], expected);
+            assert_eq!(input[3], expected);
         }
     }
 
