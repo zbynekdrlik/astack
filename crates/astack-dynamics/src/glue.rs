@@ -175,8 +175,8 @@ impl Circuit {
         // When the quieter side pulls too, each diode has half of it.
         let drop = DIODE * (self.current / 2.0 / LEAK).ln_1p();
         let both = f64::midpoint(a, b) - held - drop;
-        let charge = self.current.max(both / (attack_ms + SIDE_MS / 2.0));
-        (charge, 1.0 / (attack_ms + SIDE_MS / 2.0))
+        let least_ms = attack_ms + SIDE_MS / 2.0;
+        (self.current.max(both / least_ms), 1.0 / least_ms)
     }
 
     /// The gain for the next frame `sound`. `heard` is what the level is taken
@@ -354,5 +354,48 @@ impl Adjust for Glue {
 
     fn take_lowest(&mut self) -> f64 {
         Self::take_lowest(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How often the circuit is solved for a frame of a sound at `level`, on
+    /// average and at most.
+    fn rounds(attack: GlueAttack, level: f64) -> (f64, usize) {
+        let speeds = Speeds::of(attack, GlueRelease::Auto);
+        let mut circuit = Circuit::new(96_000);
+        let (mut all, mut most, frames) = (0, 0, 9_600);
+        for k in 0..frames {
+            let x = level * (f64::from(k) * 0.7).sin();
+            let heard = core::cell::Cell::new(0);
+            circuit.next([x, 0.9 * x], 0.1, &speeds, |x| {
+                heard.set(heard.get() + 1);
+                x
+            });
+            // Once for each side.
+            let rounds = heard.get() / 2;
+            (all, most) = (all + rounds, rounds.max(most));
+        }
+        (all as f64 / f64::from(frames), most)
+    }
+
+    /// The steps lead to the same charge when they are too short, but later.
+    #[test]
+    fn it_is_solved_in_few_rounds() {
+        for (attack, level, wanted, longest) in [
+            (GlueAttack::Ms1, 0.05, 1.0, 1),
+            (GlueAttack::Ms1, 0.5, 2.214, 4),
+            (GlueAttack::Ms1, 1.0, 2.252, 4),
+            (GlueAttack::Ms1, 100.0, 2.450, 6),
+            (GlueAttack::Ms1, 1e6, 1.713, 15),
+            (GlueAttack::Ms30, 1.0, 2.011, 3),
+            (GlueAttack::Ms30, 1e6, 2.105, 10),
+        ] {
+            let (mean, most) = rounds(attack, level);
+            assert!(mean < 1.005 * wanted, "{mean} for {attack:?} at {level}");
+            assert!(most <= longest, "{most} for {attack:?} at {level}");
+        }
     }
 }
