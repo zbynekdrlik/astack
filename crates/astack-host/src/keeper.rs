@@ -2,17 +2,18 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use astack_window::Window;
-use plughost::{ChainCanceller, ChainSlot, RealtimeStatus};
+use plughost::{ChainCanceller, ChainSlot, RealtimeStatus, ScanControl};
 
 use crate::SavedState;
-use crate::chain::{Chain, HostError, Knob, whole};
+use crate::chain::{Chain, HostError, Knob, slot, whole};
 use crate::direct::{self, Keeps};
 use crate::events::{Event, Failure, Status};
+use crate::here::Ready;
 use crate::retries::Retries;
 use crate::way::Shared;
 
@@ -36,7 +37,10 @@ const EVENTS: usize = 1024;
 ///
 /// Dropping it ends the process. The other half goes on with the dry sound.
 pub struct Keeper {
-    names: Vec<String>,
+    /// Known as soon as the plug-ins were loaded.
+    names: Arc<OnceLock<Vec<String>>>,
+    /// How many there are.
+    places: usize,
     pub(crate) shared: Arc<Shared>,
     commands: Sender<Command>,
     /// Behind a lock, so that the keeper can be shared between threads.
@@ -72,7 +76,47 @@ pub(crate) type Answer<T> = SyncSender<Result<T, HostError>>;
 #[derive(Default)]
 pub(crate) struct Start {
     pub(crate) ending: bool,
-    running: Option<ChainCanceller>,
+    pub(crate) running: Option<ChainCanceller>,
+    /// Of the look into the plug-ins' files before the first start.
+    pub(crate) scan: ScanControl,
+    /// The plug-ins have not run yet.
+    is_first: bool,
+    /// They do not run just now. The keeper's thread may be busy with a start for
+    /// as long as a plug-in takes that hangs, so nobody waits for it then.
+    is_down: bool,
+    /// What was switched meanwhile: the places, and whether they are on.
+    switched: Vec<(usize, bool)>,
+}
+
+impl Start {
+    /// Of plug-ins that are still to be loaded.
+    pub(crate) fn first() -> Self {
+        Self {
+            is_first: true,
+            is_down: true,
+            ..Self::default()
+        }
+    }
+
+    /// The plug-ins run. What was switched until now is the caller's to do.
+    pub(crate) fn runs(&mut self) -> Vec<(usize, bool)> {
+        (self.is_first, self.is_down) = (false, false);
+        self.switched()
+    }
+
+    pub(crate) fn switched(&mut self) -> Vec<(usize, bool)> {
+        std::mem::take(&mut self.switched)
+    }
+}
+
+/// What a keeper has to know of its chain.
+pub(crate) struct Keeping {
+    /// Frames that gathering a quantum adds to the delay plughost knows.
+    pub(crate) added: usize,
+    /// The longest delay the sound half can make up for, in frames.
+    pub(crate) longest: usize,
+    /// For the answers of a plug-in that starts, also from the beginning.
+    pub(crate) patience: Duration,
 }
 
 /// Where the keeper's thread tells what happens and how it goes.
@@ -87,60 +131,39 @@ pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Keeper {
-    /// Of a chain in a process of this one's. `added` is the delay that plughost
-    /// does not know of, `longest` the longest one the sound half can make up
-    /// for, both in frames. `patience` is for the answers of a plug-in that
-    /// starts.
+    /// Of a chain in a process of this one's.
     pub(crate) fn start(
-        chain: Chain,
-        snapshot: Vec<ChainSlot>,
+        ready: Ready,
         shared: Arc<Shared>,
-        added: usize,
-        longest: usize,
-        patience: Duration,
+        keeping: Keeping,
     ) -> Result<Self, HostError> {
         let start = Arc::new(Mutex::new(Start::default()));
-        let names = chain.names().to_vec();
+        let names = ready.chain.names().to_vec();
         let (theirs, starts) = (Arc::clone(&shared), Arc::clone(&start));
-        Self::with(names, shared, start, move |Tells { tell, status }| {
-            let mut watch = Watch {
-                added,
-                measured: Measured::new(&chain),
-                chain,
-                snapshot,
-                longest,
-                patience,
-                shared: theirs,
-                status,
-                start: starts,
-                tell,
-                retries: Retries::default(),
-                again: None,
-                announced: Retries::default(),
-                quiet: Instant::now(),
-                overruns: Retries::default(),
-                overflows: 0,
-                resume: Instant::now(),
-                pulse: direct::Pulse::default(),
-                looked: Instant::now(),
-                stuck: Duration::ZERO,
-                done: 0,
-                unusable: 0,
-                missed: Missed::default(),
-            };
-            watch.tell(Event::Started {
-                process: watch.chain.process_id(),
-                latency: watch.shared.latency.load(Ordering::Relaxed),
-            });
-            watch.look();
+        Self::with(names, shared, start, move |tells| {
+            let watch = Watch::new(ready, theirs, starts, tells, keeping, Retries::default());
             move |orders| watch.run(&orders)
         })
     }
 
-    /// Has what `begin` makes run on a thread of its own until [`Command::End`],
-    /// or until nobody is left to give commands.
+    /// [`later`](Self::later), of plug-ins that run.
     pub(crate) fn with<Run: FnOnce(Receiver<Command>) + Send + 'static>(
         names: Vec<String>,
+        shared: Arc<Shared>,
+        start: Arc<Mutex<Start>>,
+        begin: impl FnOnce(Tells) -> Run,
+    ) -> Result<Self, HostError> {
+        let places = names.len();
+        let names = Arc::new(OnceLock::from(names));
+        Self::later(names, places, shared, start, begin)
+    }
+
+    /// Has what `begin` makes run on a thread of its own until [`Command::End`],
+    /// or until nobody is left to give commands. `places` is how many plug-ins
+    /// there are.
+    pub(crate) fn later<Run: FnOnce(Receiver<Command>) + Send + 'static>(
+        names: Arc<OnceLock<Vec<String>>>,
+        places: usize,
         shared: Arc<Shared>,
         start: Arc<Mutex<Start>>,
         begin: impl FnOnce(Tells) -> Run,
@@ -158,6 +181,7 @@ impl Keeper {
             .map_err(HostError::thread)?;
         Ok(Self {
             names,
+            places,
             shared,
             commands,
             events: Mutex::new(events),
@@ -167,10 +191,12 @@ impl Keeper {
         })
     }
 
-    /// The plug-ins' names and versions, in the chain's order.
+    /// The plug-ins' names and versions, in the chain's order. Behind a door that
+    /// was opened at once ([`Door::open_at_once`](crate::Door::open_at_once))
+    /// there are none until they were loaded for the first time.
     #[must_use]
     pub fn names(&self) -> &[String] {
-        &self.names
+        self.names.get().map_or(&[], Vec::as_slice)
     }
 
     /// Switches the plug-ins on or off. Off, the dry sound is heard from the
@@ -311,13 +337,23 @@ impl Keeper {
     ///
     /// Fails when there is no plug-in at `slot`.
     pub fn set_plugin_on(&self, slot: usize, on: bool) -> Result<(), HostError> {
-        if slot >= self.names.len() {
+        if slot >= self.places {
             return Err(HostError::no_place(slot));
+        }
+        {
+            let mut start = lock(&self.start);
+            if start.is_down {
+                start.switched.push((slot, on));
+                return Ok(());
+            }
         }
         self.ask(|answer| Command::Switch(slot, on, answer))
     }
 
     fn ask<T>(&self, command: impl FnOnce(Answer<T>) -> Command) -> Result<T, HostError> {
+        if lock(&self.start).is_first {
+            return Err(HostError::Down);
+        }
         let (answer, answered) = sync_channel(1);
         self.commands
             .send(command(answer))
@@ -330,6 +366,7 @@ impl Drop for Keeper {
     fn drop(&mut self) {
         let mut start = lock(&self.start);
         start.ending = true;
+        start.scan.cancel();
         if let Some(running) = start.running.take() {
             running.cancel();
         }
@@ -344,7 +381,7 @@ impl Drop for Keeper {
 }
 
 /// The keeper's thread.
-struct Watch {
+pub(crate) struct Watch {
     chain: Chain,
     /// The plug-ins with the settings saved last.
     snapshot: Vec<ChainSlot>,
@@ -418,7 +455,49 @@ impl Measured {
 }
 
 impl Watch {
-    fn run(mut self, orders: &Receiver<Command>) {
+    /// Tells that the chain has started.
+    pub(crate) fn new(
+        ready: Ready,
+        shared: Arc<Shared>,
+        start: Arc<Mutex<Start>>,
+        Tells { tell, status }: Tells,
+        keeping: Keeping,
+        retries: Retries,
+    ) -> Self {
+        let mut watch = Self {
+            measured: Measured::new(&ready.chain),
+            chain: ready.chain,
+            snapshot: ready.snapshot,
+            added: keeping.added,
+            longest: keeping.longest,
+            patience: keeping.patience,
+            shared,
+            status,
+            start,
+            tell,
+            retries,
+            again: None,
+            announced: Retries::default(),
+            quiet: Instant::now(),
+            overruns: Retries::default(),
+            overflows: 0,
+            resume: Instant::now(),
+            pulse: direct::Pulse::default(),
+            looked: Instant::now(),
+            stuck: Duration::ZERO,
+            done: 0,
+            unusable: 0,
+            missed: Missed::default(),
+        };
+        watch.tell(Event::Started {
+            process: watch.chain.process_id(),
+            latency: watch.shared.latency.load(Ordering::Relaxed),
+        });
+        watch.look();
+        watch
+    }
+
+    pub(crate) fn run(mut self, orders: &Receiver<Command>) {
         loop {
             match orders.recv_timeout(WATCH) {
                 Ok(Command::End) | Err(RecvTimeoutError::Disconnected) => return,
@@ -518,6 +597,14 @@ impl Watch {
             // It is looked after as ever, and the next process has the change.
             Err(plughost::Error::Crashed { .. }) => Ok(()),
             switched => Ok(switched?),
+        }
+    }
+
+    /// What was switched while there was no process.
+    fn switch_all(&mut self, switched: Vec<(usize, bool)>) {
+        for (slot, on) in switched {
+            // The next process has what this one does not take.
+            let _ = self.switch(slot, on);
         }
     }
 
@@ -640,6 +727,7 @@ impl Watch {
     fn fail(&mut self, how: Failure, plugin: Option<String>, reason: String) {
         self.shared.unsettle(true);
         self.chain.inner.canceller().cancel();
+        lock(&self.start).is_down = true;
         let now = Instant::now();
         let again_in = self.retries.failed(now);
         self.again = Some(now + again_in);
@@ -653,13 +741,15 @@ impl Watch {
 
     fn start_again(&mut self) {
         let canceller = ChainCanceller::new();
-        {
+        let switched = {
             let mut start = lock(&self.start);
             if start.ending {
                 return;
             }
             start.running = Some(canceller.clone());
-        }
+            start.switched()
+        };
+        self.switch_all(switched);
         let chain = &mut self.chain.inner;
         let started = chain.recover_realtime_with_canceller(&self.snapshot, &canceller);
         lock(&self.start).running = None;
@@ -668,6 +758,11 @@ impl Watch {
                 // The old one ends its process on another thread.
                 self.chain.inner = chain;
                 self.again = None;
+                let switched = lock(&self.start).runs();
+                self.switch_all(switched);
+                if self.again.is_some() {
+                    return;
+                }
                 self.stuck = Duration::ZERO;
                 self.measured.before += std::mem::take(&mut self.measured.cpu);
                 self.retries.started(Instant::now());
@@ -782,17 +877,6 @@ fn kind(error: &plughost::Error) -> Failure {
         plughost::Error::Crashed { .. } => Failure::Crashed,
         plughost::Error::TimedOut { .. } => Failure::Hung,
         _ => Failure::Unusable,
-    }
-}
-
-/// The plug-in an error happened in.
-fn slot(error: &plughost::Error) -> Option<usize> {
-    match error {
-        plughost::Error::Crashed { slot, .. }
-        | plughost::Error::TimedOut { slot }
-        | plughost::Error::Cancelled { slot }
-        | plughost::Error::Operation { slot, .. } => *slot,
-        _ => None,
     }
 }
 

@@ -504,7 +504,21 @@ impl Scanner {
     ///
     /// As [`Self::retry`].
     pub fn inspect(&self, path: &Path) -> Result<BundleScan, Error> {
-        self.scan_now(path, ScanMode::Inspect, &ScanControl::default(), &|_| {})
+        self.inspect_controlled(path, &ScanControl::default(), &|_| {})
+    }
+
+    /// [`Self::inspect`] with the same stop/stage contract as [`Self::scan_controlled`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::retry`].
+    pub fn inspect_controlled(
+        &self,
+        path: &Path,
+        control: &ScanControl,
+        events: &(dyn Fn(&ScanEvent) + Sync),
+    ) -> Result<BundleScan, Error> {
+        self.scan_now(path, ScanMode::Inspect, control, events)
     }
 
     fn scan_now(

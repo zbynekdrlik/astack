@@ -46,6 +46,7 @@ fn direct(key: Option<usize>) -> Direct {
         frames: FRAMES,
         key,
         off: Vec::new(),
+        names: Vec::new(),
         room: Room::default(),
         variables: key.map(|_| (KEY.into(), "1".into())).into_iter().collect(),
     }
@@ -574,4 +575,284 @@ fn a_switch_does_not_make_a_hang_longer() {
     until_told(&own.keeper, |status| status.process.is_some());
     own.keeper.set_plugin_on(0, true).expect("it is there");
     until(&mut own.chain, 1.0, all(0.5));
+}
+
+/// What a keeper tells next that `wanted` takes.
+fn told<T>(keeper: &Keeper, wanted: impl Fn(Event) -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(told) = keeper.events().find_map(&wanted) {
+            return told;
+        }
+        assert!(start.elapsed() < LONG, "{:?}", keeper.status());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn not_started(event: Event) -> Option<(Option<String>, String)> {
+    match event {
+        Event::Failed {
+            how: Failure::NotStarted,
+            plugin,
+            reason,
+            ..
+        } => Some((plugin, reason)),
+        _ => None,
+    }
+}
+
+/// On a morning when one of them cannot be loaded, the mixer plays all the same.
+#[test]
+fn a_door_is_there_before_its_plug_ins_and_they_come_when_they_can() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let first = plugin(folder.path(), settings(0.5, 200));
+    let second = Plugin {
+        state: Some(SavedState::new(settings(0.25, 40).to_state())),
+        ..first.clone()
+    };
+    let file = first.file.clone();
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).expect("renamed");
+    let (door, keeper) =
+        Door::open_at_once(helper(), &[first, second], &direct(None)).expect("it is there");
+    let mut chain = DirectChain::enter(&door).expect("nobody is in it");
+    chain.stand_in_at(0.75);
+    // Nothing else is heard from the first block on, and nobody waits for it.
+    let start = Instant::now();
+    for _ in 0..50 {
+        assert!(all(0.75)(&block(&mut chain, 1.0, 0.0, LONG)));
+    }
+    assert!(start.elapsed() < LONG, "it waited");
+
+    let (who, reason) = told(&keeper, not_started);
+    assert_eq!(
+        who.as_deref(),
+        file.file_stem().and_then(|name| name.to_str())
+    );
+    assert!(reason.contains("does not exist"), "{reason}");
+    let status = until_told(&keeper, |status| status.dry >= 50);
+    assert_eq!((status.process, status.quanta, status.done), (None, 50, 0));
+    assert!(keeper.names().is_empty());
+    assert!(matches!(keeper.knobs(0), Err(HostError::Down)));
+    assert!(matches!(keeper.save(), Err(HostError::Down)));
+    assert!(matches!(keeper.has_window(), Err(HostError::Down)));
+    assert!(matches!(keeper.close_window(0), Err(HostError::Down)));
+    assert!(matches!(keeper.open_window(0), Err(HostError::Down)));
+    assert!(matches!(keeper.words(0, 0, 0.0), Err(HostError::Down)));
+    assert!(keeper.set_plugin_on(2, false).is_err());
+    for on in [false, true, false] {
+        keeper.set_plugin_on(1, on).expect("it is kept");
+    }
+    keeper.set_plugin_on(0, false).expect("it is kept");
+    keeper.set_plugin_on(0, true).expect("it is kept");
+
+    std::fs::rename(&away, &file).expect("renamed back");
+    until(&mut chain, 1.0, |heard| {
+        // The first one alone, by a fade: no gap, and never the second.
+        let is_between = |sample: &f64| (0.5..=0.75).contains(sample);
+        assert!(heard.iter().all(is_between), "{heard:?}");
+        all(0.5)(heard)
+    });
+    assert_eq!(chain.latency(), 240);
+    assert_eq!(keeper.names().len(), 2);
+    let process = until_told(&keeper, |status| status.process.is_some()).process;
+    let started = told(&keeper, |event| match event {
+        Event::Started { process, latency } => Some((process, latency)),
+        _ => None,
+    });
+    assert_eq!(started, (process.expect("it runs"), 240));
+}
+
+#[test]
+fn switched_off_as_a_whole_it_stays_so_when_the_plug_ins_come() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let (door, keeper) =
+        Door::open_at_once(helper(), &plugins, &direct(None)).expect("it is there");
+    keeper.set_on(false, 0);
+    let mut chain = DirectChain::enter(&door).expect("nobody is in it");
+    let start = Instant::now();
+    while keeper.status().process.is_none() {
+        assert!(all(1.0)(&block(&mut chain, 1.0, 0.0, LONG)));
+        assert!(start.elapsed() < LONG);
+    }
+    for _ in 0..50 {
+        assert!(all(1.0)(&block(&mut chain, 1.0, 0.0, LONG)));
+    }
+    keeper.set_on(true, 0);
+    until(&mut chain, 1.0, all(0.5));
+    // From now on it is looked after as any other.
+    event(&mut chain, CRASH, 1.0, 0.0, Duration::from_millis(50));
+    until(&mut chain, 1.0, all(1.0));
+    until(&mut chain, 1.0, all(0.5));
+}
+
+#[test]
+fn another_plug_in_in_the_file_is_not_let_in() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let (_, keeper) = Door::open(helper(), &plugins, &direct(None)).expect("it opens");
+    let (name, _) = keeper.names()[0].rsplit_once(' ').expect("and its version");
+    let named = |name: &str| Direct {
+        names: vec![name.into()],
+        ..direct(None)
+    };
+    Door::open(helper(), &plugins, &named(name)).expect("it is the one");
+
+    let error = Door::open(helper(), &plugins, &named("Another")).map(|_| ());
+    let error = error.expect_err("it is another one");
+    assert!(
+        matches!(&error, HostError::OtherPlugin { is, expected, .. } if is == name && expected == "Another"),
+        "{error}"
+    );
+    let opened = Door::open_at_once(helper(), &plugins, &named("Another"));
+    let (_door, keeper) = opened.expect("the door is there");
+    let (who, reason) = told(&keeper, not_started);
+    assert_eq!(who.as_deref(), Some("Another"));
+    assert_eq!(reason, error.to_string());
+    // Two more at once, and then it leaves the computer alone for a while.
+    let wait = told(&keeper, |event| match event {
+        Event::Failed { again_in, .. } if !again_in.is_zero() => Some(again_in),
+        _ => None,
+    });
+    assert_eq!(wait, Duration::from_secs(10));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(keeper.events().filter_map(not_started).count(), 0);
+}
+
+/// A plug-in that cannot be used is a failure of that try, and what nobody can
+/// mend by waiting is said at once.
+#[test]
+fn a_mistake_is_told_at_once_and_what_a_plug_in_lacks_by_its_keeper() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, RATE + 1))];
+    let open = |direct: &Direct| Door::open_at_once(helper(), &plugins, direct);
+    let good = || direct(None);
+    for wrong in [
+        Direct {
+            frames: 0,
+            ..good()
+        },
+        Direct { rate: 0, ..good() },
+        Direct {
+            key: Some(1),
+            ..good()
+        },
+        Direct {
+            off: vec![0, 1],
+            ..good()
+        },
+        Direct {
+            names: vec![String::new(); 2],
+            ..good()
+        },
+    ] {
+        assert!(open(&wrong).is_err(), "{wrong:?}");
+    }
+    assert!(Door::open_at_once(helper(), &[], &good()).is_err());
+    let (_door, keeper) = open(&good()).expect("the door is there");
+    let (who, reason) = told(&keeper, not_started);
+    assert_eq!(who, None);
+    assert!(reason.contains("96001 frames"), "{reason}");
+
+    let keyed = Direct {
+        key: Some(0),
+        ..good()
+    };
+    let (_door, keeper) = open(&keyed).expect("the door is there");
+    let (who, reason) = told(&keeper, not_started);
+    assert!(who.is_some());
+    assert!(reason.contains("no second input"), "{reason}");
+}
+
+/// Nobody waits at the end of a program for a plug-in that still loads.
+#[test]
+fn a_plug_in_that_never_loads_does_not_keep_its_keeper() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let silent = folder.path().join("silent");
+    std::fs::write(&silent, "").expect("it is a file");
+    let direct = Direct {
+        variables: vec![(astack_testplug::SILENT.into(), silent.into())],
+        ..direct(None)
+    };
+    let (_door, keeper) = Door::open_at_once(helper(), &plugins, &direct).expect("it is there");
+    // It is in the middle of it then.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(keeper.events().next().is_none());
+    // Nobody waits for it meanwhile either.
+    let start = Instant::now();
+    for on in [false, true] {
+        keeper.set_plugin_on(0, on).expect("it is kept");
+        assert!(matches!(keeper.save(), Err(HostError::Down)));
+    }
+    drop(keeper);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// The same while it is still looked for what is in the file.
+#[cfg(unix)]
+#[test]
+fn a_file_that_never_says_what_is_in_it_does_not_keep_its_keeper() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let helper = folder.path().join("sleeps");
+    std::fs::write(&helper, "#!/bin/sh\nexec sleep 20\n").expect("written");
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).expect("it runs");
+    let opened = Door::open_at_once(&helper, &plugins, &direct(None));
+    let (_door, keeper) = opened.expect("it is there");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(keeper.events().next().is_none());
+    let start = Instant::now();
+    drop(keeper);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// A start may take as long as a plug-in likes, and a mixer's key is pressed then.
+#[test]
+fn a_switch_does_not_wait_for_a_start_and_holds_after_it() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let silent = folder.path().join("silent");
+    let direct = Direct {
+        variables: vec![(astack_testplug::SILENT.into(), (&silent).into())],
+        ..direct(None)
+    };
+    for is_first in [false, true] {
+        let opened = if is_first {
+            std::fs::write(&silent, "").expect("it is a file");
+            Door::open_at_once(helper(), &plugins, &direct)
+        } else {
+            Door::open(helper(), &plugins, &direct)
+        };
+        let (door, keeper) = opened.expect("it opens");
+        let mut chain = DirectChain::enter(&door).expect("nobody is in it");
+        if !is_first {
+            until(&mut chain, 1.0, all(0.5));
+            std::fs::write(&silent, "").expect("it is a file");
+            event(&mut chain, CRASH, 1.0, 0.0, Duration::from_millis(50));
+            until(&mut chain, 1.0, all(1.0));
+        }
+        // It is in the middle of the start then.
+        std::thread::sleep(Duration::from_secs(1));
+        let start = Instant::now();
+        keeper.set_plugin_on(0, false).expect("it is kept");
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        std::fs::remove_file(&silent).expect("it was there");
+        until_told(&keeper, |status| status.process.is_some());
+        // Off for good once the fade is over.
+        for _ in 0..50 {
+            block(&mut chain, 1.0, 0.0, LONG);
+        }
+        for _ in 0..50 {
+            assert!(all(1.0)(&block(&mut chain, 1.0, 0.0, LONG)));
+        }
+        keeper.set_plugin_on(0, true).expect("it is there");
+        until(&mut chain, 1.0, all(0.5));
+    }
 }

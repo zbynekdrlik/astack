@@ -39,7 +39,7 @@ pub enum Failure {
     Hung,
     /// A plug-in refused the sound, or gave back what cannot be heard.
     Unusable,
-    /// The process did not start again.
+    /// The process did not start, at first or again.
     NotStarted,
     /// The plug-ins do not keep up with the sound, again and again. The process
     /// stays, so there is no `Back` when it gets the sound again.
@@ -63,7 +63,7 @@ impl fmt::Display for Event {
                     Failure::Crashed => "crashed",
                     Failure::Hung => "hangs",
                     Failure::Unusable => "gives no sound that can be used",
-                    Failure::NotStarted => "did not start again",
+                    Failure::NotStarted => "did not start",
                     Failure::TooSlow => "does not keep up",
                 })?;
                 if let Some(plugin) = plugin {
@@ -111,4 +111,44 @@ pub struct Status {
     /// The processor time of the whole process, windows included, and of those
     /// before it.
     pub cpu: Duration,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_says_what_happened_in_one_line() {
+        let failed = |plugin: Option<&str>, seconds| Event::Failed {
+            how: Failure::NotStarted,
+            plugin: plugin.map(Into::into),
+            reason: "no licence".into(),
+            again_in: Duration::from_secs(seconds),
+        };
+        for (event, line) in [
+            (
+                failed(Some("Cut"), 0),
+                "did not start in Cut (no licence), starts again at once",
+            ),
+            (
+                failed(None, 10),
+                "did not start (no licence), starts again in 10 s",
+            ),
+            (
+                Event::Started {
+                    process: 7,
+                    latency: 240,
+                },
+                "started, process 7, 240 frames of delay",
+            ),
+            (Event::Missed { quanta: 3 }, "missed 3 quanta"),
+            (Event::Back { process: 8 }, "back, process 8"),
+            (
+                Event::LatencyChanged { frames: 40 },
+                "40 frames of delay from now on",
+            ),
+        ] {
+            assert_eq!(event.to_string(), line);
+        }
+    }
 }
