@@ -2,6 +2,19 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.17.0
+
+No sound changes. The hosting of plug-ins and their windows come here from smixer 0.30.2, as they are there (#33). The next version adds a chain that is done within the block it got, for the hall's mixer.
+
+- `astack-host` (`sx-host` there): chains of bought plug-ins with their saved settings, each in a process of its own. `LiveChain` for the sound thread, `Keeper` beside it, `SteadyChain` and `Chain` for files, `Home::Rack` for plug-ins of another system under Wine.
+- `astack-window` (`sx-window`): pictures of a plug-in's window and a hand in it, on Windows and X11.
+- `astack-probe` (`sx-probe`) is a tool in a crate of its own, so that `clap` and `astack-loudness` do not come with the host. Built by `cargo install --git https://github.com/zbynekdrlik/astack --tag v0.17.0 astack-probe`.
+- `astack-testplug` (`sx-testplug`): the plug-in for tests.
+- `plughost` and `plughost-helper` 0.6.2 with our changes are in `vendor` and come with `astack-host`: an application needs no `[patch.crates-io]` of its own for them.
+- `astack-home` is a program that does nothing but have plug-ins at home, for a rack.
+
+What to do, in smixer: take the four by the tag, delete `crates/sx-host`, `crates/sx-window`, `crates/sx-testplug`, `vendor` and the patch. The names that are seen from outside are others: the variables `ASTACK_TESTPLUG_WINDOW`, `_SAID` and `_SILENT`, and the vendor and name of the test plug-in. The engine's program and the one of its racks have to be of the same version, as before.
+
 ## 0.16.0
 
 No sound changes, and the gains of `astack-rider` stay but for one second more that is left out of speech right after another sound. New is the number it should be told for speech (#23).

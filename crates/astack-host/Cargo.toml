@@ -1,0 +1,49 @@
+[package]
+name = "astack-host"
+description = "Loads audio plug-ins with their saved settings, each chain in a process of its own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# The tests in tests/wine.rs need Wine, a display and the programs for Windows.
+wine = []
+
+[[test]]
+name = "wine"
+required-features = ["wine"]
+
+[dependencies]
+astack-core.workspace = true
+astack-window.workspace = true
+getrandom = "0.4"
+memmap2 = "0.9"
+# Changed by us, so they come along: a patch would not reach whoever takes this
+# crate by a tag. Kept behind this crate's own types. Both are the same version.
+plughost = { path = "../../vendor/plughost", version = "=0.6.2", features = ["file"] }
+plughost-helper = { path = "../../vendor/plughost-helper", version = "=0.6.2" }
+postcard = { version = "1", features = ["use-std"] }
+serde.workspace = true
+tempfile = "3"
+thiserror = "2"
+
+[dev-dependencies]
+assert_no_alloc.workspace = true
+astack-testplug.workspace = true
+jpeg-decoder = { version = "0.3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }

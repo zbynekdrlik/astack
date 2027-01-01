@@ -1,9 +1,11 @@
 [workspace]
 members = ["crates/*"]
+# Not ours: neither its look nor its tests are.
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.98"
 authors = ["astack contributors"]
@@ -12,7 +14,10 @@ repository = "https://github.com/zbynekdrlik/astack"
 
 [workspace.dependencies]
 astack-core = { path = "crates/astack-core" }
+astack-host = { path = "crates/astack-host" }
 astack-loudness = { path = "crates/astack-loudness" }
+astack-testplug = { path = "crates/astack-testplug" }
+astack-window = { path = "crates/astack-window" }
 assert_no_alloc = { version = "1.1.2", default-features = false, features = ["warn_debug", "warn_release"] }
 serde = { version = "1", features = ["derive"] }
 
