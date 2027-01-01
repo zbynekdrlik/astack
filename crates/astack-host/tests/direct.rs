@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, violation_count};
 use astack_host::{
-    Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Plugin, Room, SavedState,
+    Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Knob, Plugin, Room, SavedState,
 };
 use astack_testplug::{CRASH, HANG, KEY, LONGER, SPOIL, Settings, stall};
 
@@ -491,12 +491,28 @@ fn highest_priority(name: &str) -> i32 {
 #[cfg(windows)]
 #[test]
 fn the_plug_ins_are_computed_before_all_ordinary_threads() {
+    computed_before_others("before-others.exe", Room::default());
+}
+
+/// They have to be done within the block, whatever class their process has.
+#[cfg(windows)]
+#[test]
+fn the_plug_ins_are_computed_before_them_from_a_lower_class_too() {
+    let room = Room::new(None, Some(astack_host::Priority::BelowNormal)).expect("it can be");
+    computed_before_others("from-below.exe", room);
+}
+
+#[cfg(windows)]
+fn computed_before_others(name: &str, room: Room) {
     let folder = tempfile::tempdir().expect("a folder");
-    let name = "before-others.exe";
     let helper = folder.path().join(name);
     std::fs::copy(self::helper(), &helper).expect("there is room");
     let plugins = [plugin(folder.path(), settings(0.5, 0))];
-    let (_door, keeper) = Door::open(&helper, &plugins, &direct(None)).expect("it opens");
+    let direct = Direct {
+        room,
+        ..direct(None)
+    };
+    let (_door, keeper) = Door::open(&helper, &plugins, &direct).expect("it opens");
     let start = Instant::now();
     while highest_priority(name) < 15 {
         let highest = highest_priority(name);
@@ -580,13 +596,13 @@ fn a_switch_does_not_make_a_hang_longer() {
     event(&mut own.chain, HANG, 1.0, 0.0, Duration::from_millis(50));
     let start = Instant::now();
     own.keeper.set_plugin_on(0, false).expect("it is taken");
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(5), "{took:?}");
-    let failed = own.keeper.events().find_map(|event| match event {
+    let failed = told(&own.keeper, |event| match event {
         Event::Failed { how, .. } => Some(how),
         _ => None,
     });
-    assert_eq!(failed, Some(Failure::Hung));
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert_eq!(failed, Failure::Hung);
     until_told(&own.keeper, |status| status.process.is_some());
     own.keeper.set_plugin_on(0, true).expect("it is there");
     until(&mut own.chain, 1.0, all(0.5));
@@ -676,6 +692,44 @@ fn a_door_is_there_before_its_plug_ins_and_they_come_when_they_can() {
         _ => None,
     });
     assert_eq!(started, (process.expect("it runs"), 240));
+}
+
+#[test]
+fn what_is_set_before_the_plug_ins_come_is_what_they_begin_with() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let (door, keeper) =
+        Door::open_at_once(helper(), &plugins, &direct(None)).expect("it is there");
+    // Nobody knows its settings yet.
+    for (which, at) in [("Gain", 0.75), ("Muted", 1.0), ("Gain", 0.25)] {
+        keeper.set(0, which, at).expect("it is taken");
+    }
+    keeper
+        .set(1, "Gain", 1.0)
+        .expect_err("there is one plug-in");
+    let mut chain = DirectChain::enter(&door).expect("nobody is in it");
+    until(&mut chain, 1.0, |heard| {
+        // Never as it was saved: the sound fades from 1 to that.
+        heard.last() == Some(&0.25)
+    });
+    let (plugin, setting, reason) = told(&keeper, |event| match event {
+        Event::NotSet {
+            plugin,
+            setting,
+            reason,
+            ..
+        } => Some((plugin, setting, reason)),
+        _ => None,
+    });
+    assert_eq!(
+        plugin.as_deref(),
+        keeper.names().first().map(String::as_str)
+    );
+    assert_eq!(setting, "Muted");
+    assert!(reason.contains("has no setting Muted"), "{reason}");
+    keeper.set(0, "Muted", 1.0).expect_err("it is known by now");
+    keeper.set(0, "Gain", 0.5).expect("it has it");
+    until(&mut chain, 1.0, all(0.5));
 }
 
 #[test]
@@ -973,6 +1027,33 @@ fn a_chain_is_looked_after_while_a_window_opens() {
     });
 }
 
+/// Somebody mutes a microphone just then.
+#[test]
+fn nobody_who_sets_something_waits_for_a_window_that_opens() {
+    let mut own = opens();
+    std::thread::scope(|scope| {
+        let opened = scope.spawn(|| own.keeper.open_window(0).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        for gain in [0.75, 1.0] {
+            own.keeper.set(0, "Gain", gain).expect("it has it");
+        }
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(100), "{took:?}");
+        for _ in 0..50 {
+            let heard = block(&mut own.chain, 1.0, 0.0, LONG);
+            assert!(all(0.125)(&heard), "{heard:?}");
+        }
+        std::fs::remove_file(&own.opening).expect("it was there");
+        let opened = opened.join().expect("it comes back");
+        // It has none on Linux, and says so late.
+        let is_lost = matches!(opened, Err(HostError::Down | HostError::Busy));
+        assert!(!is_lost, "{opened:?}");
+        // The newest of them.
+        until(&mut own.chain, 1.0, all(0.25));
+    });
+}
+
 #[test]
 fn a_plug_in_is_switched_while_a_window_opens() {
     let mut own = opens();
@@ -1031,10 +1112,12 @@ fn a_keeper_is_ended_while_a_window_opens() {
     assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
+/// The engineer hears the microphone all the time, and is told what does not go.
 #[test]
-fn a_window_that_never_comes_has_its_process_ended() {
+fn a_window_that_never_comes_leaves_the_plug_ins_playing() {
     let mut own = opens();
     let (keeper, chain) = (&own.keeper, &mut own.chain);
+    let process = keeper.status().process;
     std::thread::scope(|scope| {
         let opened = scope.spawn(|| {
             let start = Instant::now();
@@ -1045,27 +1128,136 @@ fn a_window_that_never_comes_has_its_process_ended() {
         let saved = scope.spawn(|| keeper.save().map(|_| ()));
         while !opened.is_finished() {
             let heard = block(chain, 1.0, 0.0, LONG);
-            // The plug-ins play on until then.
-            assert!(all(0.125)(&heard) || heard[0] > 0.125, "{:?}", &heard[..4]);
+            assert!(all(0.125)(&heard), "{:?}", &heard[..4]);
             std::thread::sleep(Duration::from_millis(1));
         }
         let (opened, took) = opened.join().expect("it comes back");
-        assert!(matches!(opened, Err(HostError::Down)), "{opened:?}");
+        assert!(matches!(opened, Err(HostError::Busy)), "{opened:?}");
         assert!((10..14).contains(&took.as_secs()), "{took:?}");
         let saved = saved.join().expect("it comes back");
-        assert!(matches!(saved, Err(HostError::Down)), "{saved:?}");
-        let reason = told(keeper, |event| match event {
-            Event::Failed {
-                how: Failure::Hung,
-                plugin,
-                reason,
-                ..
-            } => Some((plugin, reason)),
-            _ => None,
-        });
-        assert!(reason.0.is_some());
-        assert_eq!(reason.1, "no window after 10 s");
-        std::fs::remove_file(&own.opening).expect("it was there");
-        until(chain, 1.0, all(0.125));
+        assert!(matches!(saved, Err(HostError::Busy)), "{saved:?}");
     });
+    // Each question is answered at once from now on, and none of them harms.
+    let start = Instant::now();
+    assert!(matches!(keeper.save(), Err(HostError::Busy)));
+    assert!(matches!(keeper.has_window(), Err(HostError::Busy)));
+    assert!(matches!(keeper.open_window(0), Err(HostError::Busy)));
+    assert!(matches!(keeper.knobs(0), Err(HostError::Busy)));
+    assert!(matches!(keeper.words(0, 0, 0.5), Err(HostError::Busy)));
+    assert!(matches!(keeper.turn(0, 0, 0.5), Err(HostError::Busy)));
+    keeper.close_window(1).expect("there is none");
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    // A switch does not need the one who is busy.
+    keeper.set_plugin_on(1, false).expect("it is there");
+    until(chain, 1.0, all(0.5));
+    keeper.set_plugin_on(1, true).expect("it is there");
+    until(chain, 1.0, all(0.125));
+
+    std::fs::remove_file(&own.opening).expect("it was there");
+    until_free(keeper, |keeper| keeper.save().map(|states| states.len()), 2);
+    // Nobody waits for the window any more, so it is not left open.
+    until_free(keeper, Keeper::has_window, false);
+    assert!(all(0.125)(&block(chain, 1.0, 0.0, LONG)));
+    assert_eq!(keeper.status().process, process);
+    let events: Vec<_> = keeper.events().collect();
+    let failed = |event: &Event| matches!(event, Event::Failed { .. });
+    assert!(!events.iter().any(failed), "{events:?}");
+}
+
+/// Asks until there is an answer, which is to be `wanted`.
+fn until_free<T: PartialEq + std::fmt::Debug>(
+    keeper: &Keeper,
+    ask: impl Fn(&Keeper) -> Result<T, HostError>,
+    wanted: T,
+) {
+    let start = Instant::now();
+    loop {
+        match ask(keeper) {
+            Ok(answer) => return assert_eq!(answer, wanted),
+            Err(HostError::Busy) if start.elapsed() < LONG => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("after {:?}: {error}", start.elapsed()),
+        }
+    }
+}
+
+fn gain(keeper: &Keeper, slot: usize) -> Knob {
+    let knobs = keeper.knobs(slot).expect("it says its settings");
+    let gain = knobs.into_iter().find(|knob| knob.title == "Gain");
+    gain.expect("it has one")
+}
+
+#[test]
+fn a_value_is_not_lost_to_a_hand_before_it() {
+    let own = opens();
+    let (id, keeper) = (gain(&own.keeper, 0).id, &own.keeper);
+    std::thread::scope(|scope| {
+        scope.spawn(|| keeper.open_window(0).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(300));
+        // This one waits for the window.
+        let turned = scope.spawn(|| keeper.turn(0, id, 1.0));
+        std::thread::sleep(Duration::from_millis(300));
+        keeper.set(0, "Gain", 0.25).expect("it has it");
+        std::fs::remove_file(&own.opening).expect("it was there");
+        assert_eq!(turned.join().expect("it comes back"), Ok(()));
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(gain(keeper, 0).at, 0.25);
+}
+
+/// Two plug-ins that do not come back from a change of a setting as long as the
+/// file is there.
+fn turns() -> (Keeper, std::path::PathBuf, tempfile::TempDir) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugin = plugin(folder.path(), settings(0.5, 0));
+    let turning = folder.path().join("turning");
+    let mut direct = direct(None);
+    let told = (astack_testplug::TURNING.into(), (&turning).into());
+    direct.variables.push(told);
+    let plugins = [plugin.clone(), plugin];
+    let (_door, keeper) = Door::open(helper(), &plugins, &direct).expect("it opens");
+    (keeper, turning, folder)
+}
+
+fn until_gain(keeper: &Keeper, slot: usize, at: f64) {
+    let start = Instant::now();
+    loop {
+        match keeper.knobs(slot) {
+            Ok(_) if gain(keeper, slot).at == at => return,
+            Ok(_) | Err(HostError::Busy) => {}
+            Err(error) => panic!("{error}"),
+        }
+        assert!(start.elapsed() < LONG, "it never had it");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_value_is_not_lost_behind_one_that_takes_long() {
+    let (keeper, turning, _folder) = turns();
+    std::fs::write(&turning, "").expect("it is a file");
+    for slot in 0..2 {
+        keeper.set(slot, "Gain", 1.0).expect("it has it");
+    }
+    // Longer than anybody waits for an answer.
+    std::thread::sleep(Duration::from_secs(12));
+    std::fs::remove_file(&turning).expect("it was there");
+    for slot in 0..2 {
+        until_gain(&keeper, slot, 1.0);
+    }
+}
+
+#[test]
+fn a_hand_that_nobody_knows_the_end_of_leaves_what_is_held() {
+    let (keeper, turning, _folder) = turns();
+    let id = gain(&keeper, 0).id;
+    keeper.set(0, "Gain", 1.0).expect("it has it");
+    until_gain(&keeper, 0, 1.0);
+    std::fs::write(&turning, "").expect("it is a file");
+    assert_eq!(keeper.turn(0, id, 0.25), Err(HostError::Busy));
+    std::fs::remove_file(&turning).expect("it was there");
+    std::thread::sleep(Duration::from_millis(500));
+    until_gain(&keeper, 0, 1.0);
 }

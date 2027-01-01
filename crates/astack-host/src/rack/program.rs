@@ -15,6 +15,7 @@ use plughost::ChainCanceller;
 use super::ring::Ring;
 use super::words::{Ask, Open, Running, Said, Tell, VARIABLE, greeting, receive, send};
 use crate::chain::HostError;
+use crate::held::Held;
 use crate::here::{self, Here, Pace};
 use crate::keeper::Keeper;
 use crate::live::{AHEAD, Home, Setting};
@@ -63,6 +64,7 @@ fn serve(place: &str) -> Result<(), String> {
     };
     let running = Running {
         names: keeper.names().to_vec(),
+        settings: keeper.settings(),
         latency: here.latency(),
     };
     send(&mut engine, &Tell::Opened(Ok(running))).map_err(whole)?;
@@ -169,12 +171,16 @@ fn home(open: &Open, canceller: &ChainCanceller) -> Result<(Here, Keeper), HostE
         home: Home::Here,
     };
     let pace = Pace::InStep;
+    let held = Held::default();
+    for (slot, which, at) in &open.held {
+        held.set(*slot, which.clone(), *at)?;
+    }
     here::open(
         &application,
         &plugins,
         &setting,
         pace,
-        &open.off,
+        (&open.off, held),
         PATIENCE,
         canceller,
     )
@@ -249,6 +255,10 @@ fn obey(keeper: &Keeper, ask: Ask) -> Result<Said, HostError> {
         Ask::Words(slot, id, at) => Said::Words(keeper.words(slot, id, at)?),
         Ask::Turn(slot, id, at) => {
             keeper.turn(slot, id, at)?;
+            Said::Done
+        }
+        Ask::Set(slot, which, at) => {
+            keeper.set(slot, which, at)?;
             Said::Done
         }
         Ask::Switch(slot, on) => {

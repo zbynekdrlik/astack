@@ -243,6 +243,8 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    use std::sync::atomic::Ordering;
+
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Threading::{
         AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, GetCurrentThread,
@@ -263,11 +265,13 @@ mod platform {
             let mut index = 0;
             // SAFETY: a NUL-terminated task name and a valid index.
             let task = unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) };
+            let keeps_class = super::super::KEEPS_ITS_CLASS.load(Ordering::Relaxed);
             // SAFETY: the handle of the calling thread is always valid.
             let is_critical = task.is_null()
+                && !keeps_class
                 && unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }
                     != 0;
-            if task.is_null() && !is_critical {
+            if task.is_null() && !is_critical && !keeps_class {
                 responder.warn("the realtime worker could neither join the MMCSS Pro Audio task nor become time critical and runs at its default priority");
             }
             Schedule { task, is_critical }

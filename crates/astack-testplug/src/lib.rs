@@ -64,6 +64,14 @@ pub const SILENT: &str = "ASTACK_TESTPLUG_SILENT";
 /// back from the host that asks for its window, whether it has one or not.
 pub const OPENING: &str = "ASTACK_TESTPLUG_OPENING";
 
+/// The variable with a file: as long as it is there, the plug-in does not come
+/// back from the host that changes one of its settings.
+pub const TURNING: &str = "ASTACK_TESTPLUG_TURNING";
+
+/// The variable with a file: as long as it is there, the plug-in's window has a
+/// dialog open, a message box of Windows. The host's thread is in there.
+pub const DIALOG: &str = "ASTACK_TESTPLUG_DIALOG";
+
 /// A sample at which the plug-in takes `milliseconds` longer, up to 999.
 #[must_use]
 pub fn stall(milliseconds: u16) -> f64 {

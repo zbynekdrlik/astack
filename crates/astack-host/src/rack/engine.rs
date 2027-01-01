@@ -17,6 +17,7 @@ use super::sound::{Counts, Far, Link, Links};
 use super::words::{Ask, Open, Running, Said, Tell, VARIABLE, greeting, receive, send};
 use crate::chain::{HostError, Plugin};
 use crate::events::{Event, Failure, Status};
+use crate::held::{Given, Held};
 use crate::keeper::{Command, Keeper, MEASURE, Opened, Start, Tells, WATCH, lock};
 use crate::live::Setting;
 use crate::retries::Retries;
@@ -48,6 +49,7 @@ pub(crate) fn open(
         ring: String::new(),
         plugins: plugins.to_vec(),
         off: Vec::new(),
+        held: Vec::new(),
         rate: setting.rate,
         quantum: setting.quantum,
         room: setting.room.to_variable(),
@@ -57,13 +59,18 @@ pub(crate) fn open(
     };
     let start = Arc::new(Mutex::new(Start::default()));
     let (rack, link, running) = Rack::start(command, &mut wanted, &start)?;
+    // Nothing is held yet.
+    let held = Arc::clone(&lock(&start).held);
+    let _ = held.begin(running.settings);
     let shared = Arc::new(Shared::new(running.latency));
     let counts = Arc::new(Counts::default());
     let (far, links) = Far::new(link, Arc::clone(&shared), Arc::clone(&counts));
     let (theirs, starts) = (Arc::clone(&shared), Arc::clone(&start));
+    let names = running.names.clone();
     let keeper = Keeper::with(running.names, shared, start, move |tells| {
         let mut watch = Watch {
             command: command.to_vec(),
+            names,
             wanted,
             rack: Some(rack),
             links,
@@ -71,6 +78,7 @@ pub(crate) fn open(
             start: starts,
             news: News {
                 tells,
+                held,
                 is_back: false,
                 is_told: false,
                 last: Status::default(),
@@ -353,6 +361,7 @@ struct Missed {
 /// What a rack tells, on its way to whoever asks the [`Keeper`].
 struct News {
     tells: Tells,
+    held: Arc<Held>,
     /// This rack took the place of another one, and has not said yet that its
     /// plug-ins run.
     is_back: bool,
@@ -384,7 +393,12 @@ impl News {
             | Tell::Loading
             | Tell::Opened(_)
             | Tell::Answer(_) => {}
-            Tell::Event(event) => self.tell(event),
+            Tell::Event(event) => {
+                if let Event::NotSet { slot, setting, .. } = &event {
+                    self.held.refused(*slot, setting);
+                }
+                self.tell(event);
+            }
         }
     }
 }
@@ -392,6 +406,7 @@ impl News {
 /// The keeper's thread.
 struct Watch {
     command: Vec<OsString>,
+    names: Vec<String>,
     /// With the settings saved last.
     wanted: Open,
     /// `None` while it is to be started again.
@@ -462,8 +477,12 @@ impl Watch {
                 };
                 let _ = answer.send(self.ask(&Ask::Words(slot, id, at), words));
             }
-            Command::Turn(slot, id, at, answer) => {
-                let _ = answer.send(self.ask(&Ask::Turn(slot, id, at), done));
+            Command::Turn(slot, id, at, count, answer) => {
+                // What was set before it comes before it.
+                self.give();
+                let turned = self.ask(&Ask::Turn(slot, id, at), done);
+                (self.news.held).turned(slot, id, count, turned.is_ok());
+                let _ = answer.send(turned);
             }
             Command::Switch(slot, on, answer) => {
                 self.wanted.off.retain(|off| *off != slot);
@@ -477,7 +496,8 @@ impl Watch {
                 };
                 let _ = answer.send(switched);
             }
-            Command::End => {}
+            // It is given when the rack is looked at.
+            Command::Give | Command::End => {}
         }
     }
 
@@ -525,9 +545,26 @@ impl Watch {
         match self.again {
             Some(at) if now >= at => self.start_again(),
             Some(_) => {}
-            None => self.check(),
+            None => {
+                self.check();
+                self.give();
+            }
         }
         self.report(now);
+    }
+
+    /// Gives the rack what was set. Its own keeper holds that too.
+    fn give(&mut self) {
+        let held = Arc::clone(&self.news.held);
+        let done = |said| matches!(said, Said::Done).then_some(());
+        let lost = held.give(|slot, _, which, at| {
+            match self.ask(&Ask::Set(slot, which.clone(), at), done) {
+                Ok(()) => Given::Yes,
+                Err(HostError::Down) => Given::Later,
+                Err(error) => Given::Never(error.to_string()),
+            }
+        });
+        self.news.tells.lost(&self.names, lost);
     }
 
     /// Hears everything the rack told, and whether it still does.
@@ -567,6 +604,8 @@ impl Watch {
     }
 
     fn start_again(&mut self) {
+        // Its plug-ins have that before they are heard.
+        self.wanted.held = self.news.held.values();
         match Rack::start(&self.command, &mut self.wanted, &self.start) {
             Ok((rack, link, running)) => {
                 self.rack = Some(rack);
@@ -574,6 +613,9 @@ impl Watch {
                 self.news.is_back = true;
                 self.retries.started(Instant::now());
                 let before = self.shared.latency.swap(running.latency, Ordering::Release);
+                // What they do not have the rack tells. The rest it gets once
+                // more, as some may have been set since.
+                let _ = self.news.held.begin(running.settings);
                 self.counts.unanswered.store(0, Ordering::Relaxed);
                 // In this order: nobody goes the new way with the old delay.
                 self.links.hand_over(link);
@@ -684,6 +726,7 @@ mod tests {
     fn opened(engine: &mut TcpStream) {
         let running = Running {
             names: vec!["one".into()],
+            settings: Vec::new(),
             latency: 5000,
         };
         send(engine, &Tell::Opened(Ok(running))).unwrap();

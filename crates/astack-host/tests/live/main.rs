@@ -20,7 +20,7 @@ use assert_no_alloc::{AllocDisabler, violation_count};
 use astack_core::Insert;
 use astack_host::{
     Event, Failure, Home, HostError, Keeper, Knob, LiveChain, Plugin, Room, SavedState, Setting,
-    Status, SteadyChain,
+    Status, SteadyChain, Which,
 };
 use astack_testplug::{CRASH, HANG, LEARNED, LONGER, RESTLESS, SPOIL, Settings, stall};
 
@@ -70,6 +70,8 @@ in_both_homes! {
     a_stall_too_long_is_covered_and_the_plug_in_plays_on,
     the_settings_saved_last_come_back,
     a_plug_in_that_plays_says_its_settings_and_is_turned,
+    what_the_program_sets_holds_after_a_crash_too,
+    plug_ins_that_are_behind_for_a_moment_are_not_ended,
     one_plug_in_is_switched_off_and_stays_so_after_a_crash,
     a_new_delay_is_told_when_it_is_heard,
     a_plug_in_that_keeps_announcing_its_delay_is_heard_all_the_same,
@@ -84,7 +86,15 @@ in_both_homes! {
     #[cfg(windows)]
     a_plug_in_and_its_window_know_nothing_of_a_scaled_screen,
     #[cfg(windows)]
+    a_dialog_of_a_plug_in_leaves_the_sound_alone,
+    #[cfg(windows)]
+    a_chain_without_sound_does_not_wait_for_a_dialog,
+    #[cfg(windows)]
     the_process_runs_where_it_is_told_after_a_crash_too,
+    #[cfg(windows)]
+    plug_ins_with_a_priority_stay_behind_the_sound,
+    #[cfg(windows)]
+    plug_ins_without_one_go_before_all_ordinary_threads,
 }
 
 /// A rack on this system. What it cannot say through its engine it writes to
@@ -727,6 +737,176 @@ fn the_process_runs_where_it_is_told_after_a_crash_too(home: &Home) {
     assert_eq!(runs_where(second), "1 BelowNormal");
 }
 
+#[cfg(windows)]
+#[allow(unsafe_code)] // Windows' own function.
+fn is_visible(window: astack_window::Window) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    let window = HWND(window.handle as usize as *mut std::ffi::c_void);
+    // SAFETY: a plain question; Windows itself checks the handle.
+    unsafe { IsWindowVisible(window) }.as_bool()
+}
+
+/// A chain whose plug-in has its window open, and a dialog in front of it as
+/// long as the file is there.
+#[cfg(windows)]
+fn with_a_dialog(home: &Home, folder: &Path) -> (Run, astack_window::Window, PathBuf) {
+    let dialog = folder.join("dialog");
+    let variables = [
+        (astack_testplug::WINDOW.into(), "1".into()),
+        (astack_testplug::DIALOG.into(), (&dialog).into()),
+    ];
+    let setting = Setting {
+        variables: variables.into(),
+        ..setting(home)
+    };
+    let mut run = Run::open_as(&setting, &[QUARTER]);
+    let window = run.keeper().open_window(0).expect("it has a window");
+    run.until_plugins();
+    std::fs::write(&dialog, "").expect("it is a file");
+    let start = Instant::now();
+    while run.keeper().has_window() != Err(HostError::Busy) {
+        assert!(start.elapsed() < LONGEST_WAIT, "it has no dialog");
+    }
+    (run, window, dialog)
+}
+
+/// Somebody left the plug-in's window to choose a file open, and the program
+/// saves, and closes the plug-in's window.
+#[cfg(windows)]
+fn a_dialog_of_a_plug_in_leaves_the_sound_alone(home: &Home) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut run, window, dialog) = with_a_dialog(home, folder.path());
+    let process = run.keeper().status().process;
+    assert!(is_visible(window));
+    assert_eq!(run.keeper().save(), Err(HostError::Busy));
+    for on in [false, true] {
+        assert_eq!(run.keeper().set_plugin_on(0, on), Ok(()));
+    }
+    assert_eq!(run.keeper().close_window(0), Ok(()));
+    // Also a while after it.
+    let until = run.latencies.len() + 100;
+    run.until("the window is off the screen", |run| {
+        !is_visible(window) && run.latencies.len() >= until
+    });
+    run.until_plugins();
+
+    let start = Instant::now();
+    std::fs::remove_file(&dialog).expect("it was there");
+    let has_window = loop {
+        match run.keeper().has_window() {
+            Err(HostError::Busy) if start.elapsed() < LONGEST_WAIT => {}
+            answer => break answer,
+        }
+    };
+    assert_eq!(has_window, Ok(false));
+    assert!(run.keeper().save().is_ok());
+    run.until_plugins();
+    assert_eq!(run.keeper().status().process, process);
+    assert!(run.failures().is_empty(), "{:?}", run.events);
+}
+
+/// It was too late once, and only the thread that is in the dialog could have it
+/// begin again.
+#[cfg(windows)]
+fn a_chain_without_sound_does_not_wait_for_a_dialog(home: &Home) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut run, _, dialog) = with_a_dialog(home, folder.path());
+    let start = Instant::now();
+    run.fail(stall(300), 1);
+    let failed = run.failures();
+    assert!(
+        matches!(
+            failed[..],
+            [Event::Failed {
+                how: Failure::Hung,
+                ..
+            }]
+        ),
+        "{failed:?}"
+    );
+    run.until_back(1);
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(dialog.exists());
+}
+
+/// The highest priority among the threads of `process`.
+#[cfg(windows)]
+#[allow(unsafe_code)] // Windows' own functions.
+fn highest_priority(process: u32) -> i32 {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32Next,
+    };
+    let mut thread = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut highest = 0;
+    // SAFETY: it says its own size, and the handle is closed once.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).expect("Windows tells what runs");
+        while Thread32Next(all, &mut thread).is_ok() {
+            if thread.th32OwnerProcessID == process {
+                highest = highest.max(thread.tpBasePri);
+            }
+        }
+        CloseHandle(all).expect("it was open");
+    }
+    highest
+}
+
+/// Whether Windows' service for sound gives threads their priority here.
+#[cfg(windows)]
+#[allow(unsafe_code)] // Windows' own functions.
+fn has_service_for_sound() -> bool {
+    use windows::Win32::System::Threading::{
+        AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
+    };
+    let mut index = 0;
+    // SAFETY: a name that ends with 0 and a number, and the task is left once.
+    unsafe {
+        AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut index)
+            .and_then(|task| AvRevertMmThreadCharacteristics(task))
+            .is_ok()
+    }
+}
+
+#[cfg(windows)]
+fn highest_of_plug_ins(home: &Home, room: Room) -> i32 {
+    let mut run = Run::open_as(
+        &Setting {
+            room,
+            ..setting(home)
+        },
+        &[QUARTER],
+    );
+    // They are heard, so they compute.
+    run.until_plugins();
+    highest_priority(run.keeper().status().process.expect("it runs"))
+}
+
+/// CI tries these two with the service for sound and without it (#52).
+#[cfg(windows)]
+fn plug_ins_with_a_priority_stay_behind_the_sound(home: &Home) {
+    use astack_host::Priority;
+
+    let room = Room::new(None, Some(Priority::BelowNormal)).expect("it can be");
+    let highest = highest_of_plug_ins(home, room);
+    // The highest of the class that is not time critical is 8.
+    assert!(
+        has_service_for_sound() || highest <= 8,
+        "one runs at {highest}"
+    );
+}
+
+#[cfg(windows)]
+fn plug_ins_without_one_go_before_all_ordinary_threads(home: &Home) {
+    let highest = highest_of_plug_ins(home, Room::default());
+    assert!(highest >= 15, "the highest runs at {highest}");
+}
+
 fn a_hang_leaves_the_dry_sound_until_the_plug_in_is_back(home: &Home) {
     failure(home, HANG, Failure::Hung, 4);
 }
@@ -842,6 +1022,76 @@ fn a_plug_in_that_plays_says_its_settings_and_is_turned(home: &Home) {
     assert_eq!(saves(&run), learned);
     turn(&run, 99, 1.0).expect_err("there is no such setting");
     run.keeper().knobs(1).expect_err("there is one plug-in");
+}
+
+fn what_the_program_sets_holds_after_a_crash_too(home: &Home) {
+    let mut run = Run::open(home, &[QUARTER]);
+    run.until_plugins();
+    let set = |run: &mut Run, which: Which, at: f64| {
+        run.keeper().set(0, which, at).expect("it has this setting");
+        run.until("it has it", |run| knob(run, "Gain").at == at);
+        // What was on its way then has the gain from before, or both.
+        (0..12).for_each(|_| run.send(None));
+        run.gain = at;
+        run.until_plugins();
+    };
+    set(&mut run, "Gain".into(), 0.5);
+    run.fail(CRASH, 1);
+    run.until_back(1);
+    let gain = knob(&run, "Gain");
+    assert_eq!(gain.at, 0.5);
+    set(&mut run, gain.id.into(), 0.75);
+
+    let error = |slot, which: Which, at| run.keeper().set(slot, which, at).unwrap_err();
+    let named = run.keeper().names()[0].clone();
+    let no = |setting: &str| HostError::NoSetting {
+        name: named.clone(),
+        setting: setting.into(),
+    };
+    assert_eq!(error(0, "gain".into(), 1.0), no("gain"));
+    assert_eq!(error(0, 99.into(), 1.0), no("number 99"));
+    error(1, "Gain".into(), 1.0);
+    error(0, "Gain".into(), 1.5);
+
+    // A hand on it is the newer will, and nobody saved that.
+    (run.keeper().turn(0, gain.id, 0.5)).expect("it is turned");
+    (0..12).for_each(|_| run.send(None));
+    run.gain = 0.5;
+    run.until_plugins();
+    run.gain = QUARTER.gain;
+    run.fail(CRASH, 2);
+    run.until_back(2);
+    assert_eq!(knob(&run, "Gain").at, QUARTER.gain);
+}
+
+/// It still owes an answer that came too late, and comes to it in a moment.
+fn plug_ins_that_are_behind_for_a_moment_are_not_ended(home: &Home) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let turning = folder.path().join("turning");
+    let setting = Setting {
+        variables: vec![(astack_testplug::TURNING.into(), (&turning).into())],
+        ..setting(home)
+    };
+    let mut run = Run::open_as(&setting, &[QUARTER]);
+    run.until_plugins();
+    let process = run.keeper().status().process;
+    std::fs::write(&turning, "").expect("it is a file");
+    let gain = QUARTER.gain;
+    run.keeper().set(0, "Gain", gain).expect("it has it");
+    std::thread::sleep(Duration::from_millis(10_500));
+    let free = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        std::fs::remove_file(&turning).expect("it was there");
+    });
+    run.send(Some(stall(300)));
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        run.send(None);
+    }
+    free.join().expect("it is free");
+    run.until_plugins();
+    assert_eq!(run.keeper().status().process, process);
+    assert!(run.failures().is_empty(), "{:?}", run.events);
 }
 
 fn a_new_delay_is_told_when_it_is_heard(home: &Home) {

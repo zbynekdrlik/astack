@@ -172,6 +172,13 @@ pub enum HostError {
     NoKey { name: String },
     #[error("the plug-ins do not run just now")]
     Down,
+    /// Their sound goes on.
+    #[error("the plug-ins do not answer just now, as while one of them has a dialog open")]
+    Busy,
+    #[error("{name} has no setting {setting}")]
+    NoSetting { name: String, setting: String },
+    #[error("{name} has more than one setting {title}, so it has to be meant by its number")]
+    ManySettings { name: String, title: String },
     #[error("{name} opened no window that this program knows of")]
     NoWindow { name: String },
 }
@@ -196,7 +203,10 @@ impl HostError {
 
 impl From<plughost::Error> for HostError {
     fn from(error: plughost::Error) -> Self {
-        Self::Plugin(whole(&error))
+        match error {
+            plughost::Error::Busy => Self::Busy,
+            error => Self::Plugin(whole(&error)),
+        }
     }
 }
 

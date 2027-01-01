@@ -14,7 +14,8 @@ use crate::SavedState;
 use crate::chain::{Chain, HostError, Knob, slot, whole};
 use crate::direct::{self, Keeps};
 use crate::events::{Event, Failure, Status};
-use crate::here::Ready;
+use crate::held::{Held, Lost, Settings, Which};
+use crate::here::{self, Ready};
 use crate::retries::Retries;
 use crate::way::Shared;
 
@@ -23,7 +24,7 @@ pub(crate) const WATCH: Duration = Duration::from_millis(20);
 /// How long a process with sound to work on may finish none of it before it
 /// counts as hung.
 const HANG: Duration = Duration::from_secs(1);
-/// How long a plug-in that runs may take for an answer.
+/// How long a plug-in that runs may take for an answer, once it listens at all.
 pub(crate) const ANSWERS: Duration = Duration::from_secs(10);
 /// How often the numbers are taken that need a while to mean something, and how
 /// often missed quanta are reported at most.
@@ -59,9 +60,30 @@ pub(crate) enum Command {
     HasWindow(Answer<bool>),
     Knobs(usize, Answer<Vec<Knob>>),
     Words(usize, u64, f64, Answer<String>),
-    Turn(usize, u64, f64, Answer<()>),
+    /// With how many values were [`Held`] when it was wanted.
+    Turn(usize, u64, f64, u64, Answer<()>),
     Switch(usize, bool, Answer<()>),
+    /// Something was set ([`Held`]).
+    Give,
     End,
+}
+
+impl Command {
+    /// Whoever asked gets `error` for an answer.
+    fn refuse(self, error: HostError) {
+        // They may be gone by now.
+        match self {
+            Self::Save(answer) => drop(answer.send(Err(error))),
+            Self::Open(_, answer) => drop(answer.send(Err(error))),
+            Self::Close(_, answer) | Self::Turn(.., answer) | Self::Switch(_, _, answer) => {
+                drop(answer.send(Err(error)));
+            }
+            Self::HasWindow(answer) => drop(answer.send(Err(error))),
+            Self::Knobs(_, answer) => drop(answer.send(Err(error))),
+            Self::Words(_, _, _, answer) => drop(answer.send(Err(error))),
+            Self::Give | Self::End => {}
+        }
+    }
 }
 
 /// A window that was opened.
@@ -87,6 +109,8 @@ pub(crate) struct Start {
     is_down: bool,
     /// What was switched meanwhile: the places, and whether they are on.
     switched: Vec<(usize, bool)>,
+    /// What is set by the program, whether they run or not.
+    pub(crate) held: Arc<Held>,
 }
 
 impl Start {
@@ -127,6 +151,18 @@ pub(crate) struct Tells {
 }
 
 impl Tells {
+    /// Values that the plug-ins with these `names` do not take.
+    pub(crate) fn lost(&self, names: &[String], lost: Vec<Lost>) {
+        for lost in lost {
+            self.tell(Event::NotSet {
+                slot: lost.slot,
+                plugin: names.get(lost.slot).cloned(),
+                setting: lost.which.to_string(),
+                reason: lost.reason,
+            });
+        }
+    }
+
     /// The status has the process first: whoever hears of an event may ask for it
     /// at once.
     pub(crate) fn tell(&self, event: Event) {
@@ -144,14 +180,22 @@ pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Keeper {
     /// Of a chain in a process of this one's.
     pub(crate) fn start(
-        ready: Ready,
+        mut ready: Ready,
         shared: Arc<Shared>,
         keeping: Keeping,
+        held: Held,
     ) -> Result<Self, HostError> {
-        let start = Arc::new(Mutex::new(Start::default()));
+        let lost = ready.hold(&held);
+        let start = Start {
+            held: Arc::new(held),
+            ..Start::default()
+        };
+        let start = Arc::new(Mutex::new(start));
         let names = ready.chain.names().to_vec();
         let (theirs, starts) = (Arc::clone(&shared), Arc::clone(&start));
+        let known = names.clone();
         Self::with(names, shared, start, move |tells| {
+            tells.lost(&known, lost);
             let watch = Watch::new(ready, theirs, starts, tells, keeping, Retries::default());
             move |orders| watch.run(&orders)
         })
@@ -258,8 +302,10 @@ impl Keeper {
     /// # Errors
     ///
     /// Fails while the plug-ins do not run, and when one of them cannot save;
-    /// the settings saved before then stay the last ones. One that takes longer
-    /// than ten seconds has its process ended and started again.
+    /// the settings saved before then stay the last ones. Also, as every question
+    /// here, with [`HostError::Busy`] while the plug-ins do not listen or when the
+    /// answer takes longer than ten seconds: a dialog that one of them has open
+    /// keeps all of them from it until somebody closes that. The sound goes on.
     pub fn save(&self) -> Result<Vec<Option<SavedState>>, HostError> {
         self.ask(Command::Save)
     }
@@ -273,13 +319,15 @@ impl Keeper {
     /// on and off ([`set_plugin_on`](Self::set_plugin_on)); with a rack
     /// ([`Home::Rack`](crate::Home::Rack)) that waits for the window. Everything
     /// else waits, also a new delay that a plug-in announces, and the new start of
-    /// plug-ins that were too late again and again. A window that is not there
-    /// after ten seconds counts as a hang: the process is ended and started again.
+    /// plug-ins that were too late again and again.
     ///
     /// # Errors
     ///
     /// Fails while the plug-ins do not run, also when they end or hang meanwhile,
-    /// for a plug-in without a window, and where there is no desktop.
+    /// for a plug-in without a window, and where there is no desktop. With
+    /// [`HostError::Busy`] when the window is not there after ten seconds, or the
+    /// plug-ins do not listen ([`save`](Self::save)). One that comes later is
+    /// closed.
     pub fn open_window(&self, slot: usize) -> Result<Window, HostError> {
         match self.ask(|answer| Command::Open(slot, answer))? {
             Opened::Here(window) => Ok(window),
@@ -289,11 +337,14 @@ impl Keeper {
         }
     }
 
-    /// Closes the window of the plug-in at `slot`, if it is open.
+    /// Closes the window of the plug-in at `slot`, if it is open. While the
+    /// plug-in has a dialog open, the window only goes off the screen, and is
+    /// closed when somebody has closed the dialog.
     ///
     /// # Errors
     ///
-    /// Fails while the plug-ins do not run.
+    /// Fails while the plug-ins do not run, and with [`HostError::Busy`] when they
+    /// begin to be busy just then. It is closed when they listen again.
     pub fn close_window(&self, slot: usize) -> Result<(), HostError> {
         self.ask(|answer| Command::Close(slot, answer))
     }
@@ -329,14 +380,58 @@ impl Keeper {
 
     /// Changes the setting `id` of the plug-in at `slot` to `at`, 0 to 1, as a
     /// hand in its window would. A process started again has the settings saved
-    /// last ([`save`](Self::save)), without it.
+    /// last ([`save`](Self::save)), without it. One that the program holds
+    /// ([`set`](Self::set)) is not held any more, unless it was set again
+    /// meanwhile.
     ///
     /// # Errors
     ///
     /// Fails while the plug-ins do not run, and when the plug-in has no such
-    /// setting or lets nobody change it.
+    /// setting or lets nobody change it. After [`HostError::Busy`] the plug-in may
+    /// still turn it when it listens again; what the program holds stays held then.
     pub fn turn(&self, slot: usize, id: u64, at: f64) -> Result<(), HostError> {
-        self.ask(|answer| Command::Turn(slot, id, at, answer))
+        let count = lock(&self.start).held.count();
+        self.ask(|answer| Command::Turn(slot, id, at, count, answer))
+    }
+
+    /// Holds a setting of the plug-in at `slot` at `at`, 0 to 1: the plug-in has
+    /// it within a few blocks, and so has every process that is started again,
+    /// whatever was saved. `which` is its title or its number, as
+    /// [`knobs`](Self::knobs) has them.
+    ///
+    /// It waits for nobody, so that somebody who mutes a microphone can tell a
+    /// plug-in with it. What does not run just now, or has a window that opens or a dialog
+    /// open, gets it afterwards, and of several values for one setting the newest.
+    /// The plug-in's window or an automation of its own can still move the
+    /// setting; the next process begins with the value that was set here.
+    ///
+    /// # Errors
+    ///
+    /// Fails at once when the plug-in has no such setting, when several have that
+    /// title, and for a value that is none from 0 to 1. Behind a door that was
+    /// opened at once ([`Door::open_at_once`](crate::Door::open_at_once)) nobody
+    /// knows the settings before the plug-ins were loaded: until then everything is
+    /// taken. What a plug-in turns out not to have, or does not let anybody
+    /// change, is told with [`Event::NotSet`].
+    pub fn set(&self, slot: usize, which: impl Into<Which>, at: f64) -> Result<(), HostError> {
+        if slot >= self.places {
+            return Err(HostError::no_place(slot));
+        }
+        let start = lock(&self.start);
+        if start.ending {
+            return Err(HostError::Down);
+        }
+        start.held.set(slot, which.into(), at)?;
+        // Who loads them gives it to them after that.
+        if !start.is_first {
+            let _ = self.commands.send(Command::Give);
+        }
+        Ok(())
+    }
+
+    /// The settings of each plug-in, by number and title.
+    pub(crate) fn settings(&self) -> Vec<Settings> {
+        lock(&self.start).held.settings()
     }
 
     /// Switches the plug-in at `slot` on or off, within 10 ms. Off, its sound is
@@ -346,8 +441,7 @@ impl Keeper {
     /// be late or crash meanwhile, that harms the chain as ever.
     ///
     /// It holds for every process that is started again. One that does not run
-    /// just now gets it with its next start, and so does one that hangs: that is
-    /// ended after a second, as it would be without this.
+    /// just now gets it with its next start, and so does one that hangs.
     ///
     /// # Errors
     ///
@@ -384,7 +478,7 @@ impl Keeper {
     /// for a start comes back with [`HostError::Down`]. Nothing starts the
     /// process again. It does not wait for the end; dropping the keeper does. Only
     /// a plug-in that hangs while it is asked for something else, as its settings,
-    /// keeps both for up to ten seconds.
+    /// keeps both for up to eleven seconds.
     pub fn end(&self) {
         let mut start = lock(&self.start);
         start.ending = true;
@@ -408,7 +502,7 @@ impl Drop for Keeper {
     }
 }
 
-/// A window that a plug-in is making. Its thread does nothing else meanwhile.
+/// A window that a plug-in is making. Its main thread does nothing else meanwhile.
 struct Opening {
     slot: usize,
     since: Instant,
@@ -416,7 +510,8 @@ struct Opening {
     asked: VecDeque<Ask>,
     /// What came of it so far.
     window: Result<Option<u64>, HostError>,
-    answer: Answer<Opened>,
+    /// `None` when nobody waits for it any more.
+    answer: Option<Answer<Opened>>,
     /// What else the keeper was asked for, which needs that thread.
     later: Vec<Command>,
 }
@@ -445,6 +540,9 @@ pub(crate) struct Watch {
     /// When the process is started again; `None` while it runs.
     again: Option<Instant>,
     opening: Option<Opening>,
+    /// The one that was opened last, and the plug-in it belongs to. It may be
+    /// closed by now.
+    window: Option<(usize, Window)>,
     /// How often the plug-ins announced another delay. It takes a start from
     /// the beginning to know it, and some announce one with every start.
     announced: Retries,
@@ -524,6 +622,7 @@ impl Watch {
             retries,
             again: None,
             opening: None,
+            window: None,
             announced: Retries::default(),
             quiet: Instant::now(),
             overruns: Retries::default(),
@@ -548,7 +647,8 @@ impl Watch {
         loop {
             match orders.recv_timeout(WATCH) {
                 Ok(Command::End) | Err(RecvTimeoutError::Disconnected) => {
-                    if self.opening.is_some() {
+                    if self.opening.is_some() || !matches!(self.chain.inner.is_behind(), Ok(false))
+                    {
                         // It would not end by itself.
                         self.chain.inner.canceller().cancel();
                     }
@@ -566,10 +666,33 @@ impl Watch {
     }
 
     fn obey(&mut self, order: Command) {
-        // Nobody looks after the process meanwhile.
+        // Only what the plug-ins' main thread does needs it to listen. In a dialog
+        // of a plug-in it does not, for as long as that is open.
+        let asks_it = !matches!(order, Command::Switch(..) | Command::Give | Command::End);
+        if asks_it && self.again.is_none() && self.opening.is_none() {
+            // Nobody looks after the process meanwhile.
+            if let Ok(false) = self.chain.inner.is_free(HANG) {
+                return self.refuse(order);
+            }
+        }
         self.chain.inner.set_control_timeout(ANSWERS);
+        self.chain.inner.set_patient(true);
         self.answer(order);
+        self.chain.inner.set_patient(false);
         self.chain.inner.set_control_timeout(self.patience);
+    }
+
+    /// The plug-ins' main thread is busy.
+    fn refuse(&mut self, order: Command) {
+        match order {
+            Command::Close(slot, answer) => {
+                // One that is gone is closed. One that opens late is closed then.
+                let window = self.window.filter(|(of, _)| *of == slot);
+                let _ = window.map(|(_, window)| window.close());
+                let _ = answer.send(Ok(()));
+            }
+            order => order.refuse(HostError::Busy),
+        }
     }
 
     fn answer(&mut self, order: Command) {
@@ -584,7 +707,11 @@ impl Watch {
                 let _ = answer.send(Ok(()));
                 return;
             }
-            (Some(opening), order) => return opening.later.push(order),
+            (_, Command::Give) => return,
+            (Some(opening), order) if opening.answer.is_some() => {
+                return opening.later.push(order);
+            }
+            (Some(_), order) => return self.refuse(order),
             (None, order) => order,
         };
         // Who asked may be gone by the time of the answer.
@@ -619,14 +746,14 @@ impl Watch {
                 let words = |watch: &mut Self| watch.chain.words(slot, id, at);
                 let _ = answer.send(self.running().and_then(words));
             }
-            Command::Turn(slot, id, at, answer) => {
-                let turn = |watch: &mut Self| watch.chain.set(slot, id, at);
+            Command::Turn(slot, id, at, count, answer) => {
+                let turn = |watch: &mut Self| watch.turn(slot, id, at, count);
                 let _ = answer.send(self.running().and_then(turn));
             }
             Command::Switch(slot, on, answer) => {
                 let _ = answer.send(self.switch(slot, on));
             }
-            Command::End => {}
+            Command::Give | Command::End => {}
         }
     }
 
@@ -656,7 +783,7 @@ impl Watch {
             since: Instant::now(),
             asked,
             window: Ok(None),
-            answer: answer.clone(),
+            answer: Some(answer.clone()),
             later: Vec::new(),
         });
         Ok(())
@@ -669,9 +796,14 @@ impl Watch {
                 Ok(Some(answer)) => Ok(answer),
                 Ok(None) if opening.since.elapsed() < ANSWERS => return,
                 Ok(None) => {
-                    let plugin = self.chain.names().get(opening.slot).cloned();
-                    let reason = format!("no window after {} s", ANSWERS.as_secs());
-                    return self.fail(Failure::Hung, plugin, reason);
+                    // The sound goes on. Nobody waits any longer.
+                    if let Some(answer) = opening.answer.take() {
+                        let _ = answer.send(Err(HostError::Busy));
+                    }
+                    for order in std::mem::take(&mut opening.later) {
+                        self.refuse(order);
+                    }
+                    return;
                 }
                 Err(
                     error @ (plughost::Error::Operation { .. } | plughost::Error::Input { .. }),
@@ -702,15 +834,25 @@ impl Watch {
             return;
         };
         let process = self.chain.process_id();
-        self.chain.inner.set_control_timeout(ANSWERS);
-        let window = match opening.window {
-            Ok(Some(handle)) => Ok(Opened::Here(Window { handle, process })),
-            // Nobody could find it, so nobody would close it.
-            Ok(None) => (self.chain.close_window(opening.slot))
-                .and_then(|()| Err(self.chain.no_window(opening.slot))),
-            Err(error) => Err(error),
-        };
-        let _ = opening.answer.send(window);
+        let slot = opening.slot;
+        let window = opening
+            .window
+            .map(|window| window.map(|handle| Window { handle, process }));
+        self.window = None;
+        // One that nobody knows of would stay open.
+        if matches!(window, Ok(None)) || opening.answer.is_none() {
+            self.chain.inner.set_control_timeout(ANSWERS);
+            self.chain.inner.set_patient(true);
+            let _ = self.chain.close_window(slot);
+            self.chain.inner.set_patient(false);
+            self.chain.inner.set_control_timeout(self.patience);
+        } else if let Ok(Some(window)) = window {
+            self.window = Some((slot, window));
+        }
+        if let Some(answer) = opening.answer {
+            let window = window.and_then(|window| window.ok_or_else(|| self.chain.no_window(slot)));
+            let _ = answer.send(window.map(Opened::Here));
+        }
         for order in opening.later {
             self.obey(order);
         }
@@ -728,17 +870,23 @@ impl Watch {
         if self.again.is_some() {
             return Ok(());
         }
-        // The plug-ins' thread takes it between two blocks. One that hangs never
-        // does, and nobody else would notice meanwhile.
-        self.chain.inner.set_control_timeout(HANG);
-        match self.chain.inner.set_host_bypass(slot, !on) {
-            Err(error @ plughost::Error::TimedOut { .. }) => {
-                let (plugin, _) = self.last_words();
-                self.fail(kind(&error), plugin, whole(&error));
-                Ok(())
+        // The thread that computes takes it between two blocks. The main one only
+        // says whether it can be, and may be busy.
+        let enabled = !on;
+        let switched = match self.chain.inner.is_behind() {
+            Ok(true) => self.chain.inner.tell(Ask::SetHostBypass { slot, enabled }),
+            _ => {
+                self.chain.inner.set_control_timeout(HANG);
+                self.chain.inner.set_patient(true);
+                let switched = self.chain.inner.set_host_bypass(slot, enabled);
+                self.chain.inner.set_patient(false);
+                self.chain.inner.set_control_timeout(self.patience);
+                switched
             }
+        };
+        match switched {
             // It is looked after as ever, and the next process has the change.
-            Err(plughost::Error::Crashed { .. }) => Ok(()),
+            Err(plughost::Error::Busy | plughost::Error::Crashed { .. }) => Ok(()),
             switched => Ok(switched?),
         }
     }
@@ -773,9 +921,40 @@ impl Watch {
                 if self.again.is_none() {
                     self.check(now, passed);
                 }
+                self.give();
             }
         }
         self.report(now);
+    }
+
+    fn turn(&mut self, slot: usize, id: u64, at: f64, count: u64) -> Result<(), HostError> {
+        let held = Arc::clone(&lock(&self.start).held);
+        // What was set before it comes before it.
+        let lost = here::give(&mut self.chain, &held);
+        self.tells.lost(self.chain.names(), lost);
+        if !matches!(self.chain.inner.is_behind(), Ok(false)) {
+            return Err(HostError::Busy);
+        }
+        let turned = self.chain.set(slot, id, at);
+        held.turned(slot, id, count, turned.is_ok());
+        turned
+    }
+
+    /// Gives the plug-ins what was set, when they listen.
+    fn give(&mut self) {
+        let held = Arc::clone(&lock(&self.start).held);
+        if self.again.is_some() || self.opening.is_some() || !held.has_more() {
+            return;
+        }
+        if !matches!(self.chain.inner.is_free(HANG), Ok(true)) {
+            return;
+        }
+        self.chain.inner.set_control_timeout(ANSWERS);
+        self.chain.inner.set_patient(true);
+        let lost = here::give(&mut self.chain, &held);
+        self.chain.inner.set_patient(false);
+        self.chain.inner.set_control_timeout(self.patience);
+        self.tells.lost(self.chain.names(), lost);
     }
 
     fn check(&mut self, now: Instant, passed: Duration) {
@@ -813,18 +992,49 @@ impl Watch {
             self.unusable = unusable;
             let (plugin, reason) = self.refusal(&status);
             self.fail(Failure::Unusable, plugin, reason);
-        } else if (status.resync || announced) && !waiting && self.opening.is_none() {
+        } else if (status.resync || announced) && !waiting && !self.is_opening() {
             if status.overflows > self.overflows {
                 self.overflows = status.overflows;
                 self.overrun(now);
             }
             if now >= self.resume {
+                if !self.begins_again(status.resync) {
+                    return;
+                }
                 if announced {
                     self.quiet = self.announced.answered(now);
                 }
                 self.resynchronise(announced);
             }
         }
+    }
+
+    /// Whether somebody waits for a window.
+    fn is_opening(&self) -> bool {
+        let waits = |opening: &Opening| opening.answer.is_some();
+        self.opening.as_ref().is_some_and(waits)
+    }
+
+    /// Whether the plug-ins' main thread is there to have them start from the
+    /// beginning. Without that there is no sound when they were given up, `silent`,
+    /// so its process is ended; a new delay can wait.
+    fn begins_again(&mut self, silent: bool) -> bool {
+        let is_busy = match self.opening {
+            Some(_) => true,
+            None if silent => {
+                // An answer that is owed for a moment only is waited for.
+                matches!(self.chain.inner.catches_up(HANG), Ok(false))
+                    || matches!(self.chain.inner.is_free(self.patience), Ok(false))
+            }
+            None => matches!(self.chain.inner.is_free(HANG), Ok(false)),
+        };
+        if is_busy && silent {
+            let [window, _] = self.chain.inner.calling();
+            let plugin = self.plugin(window);
+            let reason = "it was too late, and does not answer, as with a dialog open".into();
+            self.fail(Failure::Hung, plugin, reason);
+        }
+        !is_busy
     }
 
     /// The plug-ins did not keep up: from when on they get the sound again.
@@ -890,8 +1100,11 @@ impl Watch {
             reason,
             again_in,
         });
+        self.window = None;
         if let Some(opening) = self.opening.take() {
-            let _ = opening.answer.send(Err(HostError::Down));
+            if let Some(answer) = opening.answer {
+                let _ = answer.send(Err(HostError::Down));
+            }
             for order in opening.later {
                 self.obey(order);
             }
@@ -919,9 +1132,9 @@ impl Watch {
                 self.again = None;
                 let switched = lock(&self.start).runs();
                 self.switch_all(switched);
-                if self.again.is_some() {
-                    return;
-                }
+                let held = Arc::clone(&lock(&self.start).held);
+                let lost = here::hold(&mut self.chain, &held);
+                self.tells.lost(self.chain.names(), lost);
                 self.stuck = Duration::ZERO;
                 self.measured.before += std::mem::take(&mut self.measured.cpu);
                 self.retries.started(Instant::now());

@@ -141,6 +141,18 @@ fn a_window_that_is_gone_is_said() {
     assert_eq!(started.err(), Some(WindowError::Gone));
 }
 
+#[test]
+fn a_window_is_closed_from_outside() {
+    let sample = Sample::new();
+    sample.window.close().unwrap();
+    let started = std::time::Instant::now();
+    while sample.window.area() != Err(WindowError::Gone) {
+        assert!(started.elapsed() < LONG, "it is still there");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sample.window.close(), Err(WindowError::Gone));
+}
+
 /// Somebody at the computer moves its mouse, but not off its place.
 fn mouse() {
     let moved = INPUT {

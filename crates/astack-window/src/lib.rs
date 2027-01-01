@@ -118,6 +118,17 @@ impl Window {
         system::to_the_back(*self)
     }
 
+    /// Asks the window to close, as the cross in its frame does, and does not
+    /// wait for it. On Windows that reaches it also while the plug-in has a
+    /// dialog open, which stays open.
+    ///
+    /// # Errors
+    ///
+    /// As [`area`](Self::area), and when Windows refuses.
+    pub fn close(&self) -> Result<(), WindowError> {
+        system::close(*self)
+    }
+
     /// How long ago somebody at the computer itself used its mouse or its
     /// keyboard, if that is for the program of this window now. What a
     /// [`Hand`] does does not count. On a display of the application's own nobody does.

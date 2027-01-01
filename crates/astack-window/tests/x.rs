@@ -183,6 +183,12 @@ impl Program {
                     heard.push((it.event.into(), format!("key {sign:#x}")));
                     continue;
                 }
+                Event::ClientMessage(it) => {
+                    let [what, ..] = it.data.as_data32();
+                    let word = self.to.get_atom_name(what).unwrap().reply().unwrap();
+                    heard.push((it.window.into(), String::from_utf8(word.name).unwrap()));
+                    continue;
+                }
                 _ => continue,
             };
             let (what, button, x, y) = what;
@@ -190,6 +196,19 @@ impl Program {
         }
         heard
     }
+}
+
+#[test]
+fn a_window_is_asked_to_close() {
+    on_a_display("a_window_is_asked_to_close", || {
+        let program = Program::new();
+        let window = program.window(PLACE, RED, false);
+        window.close().unwrap();
+        let asked = (window.handle, "WM_DELETE_WINDOW".to_string());
+        assert_eq!(program.heard(), [asked]);
+        program.close(window);
+        assert_eq!(window.close(), Err(WindowError::Gone));
+    });
 }
 
 const PLACE: Area = Area {

@@ -9,6 +9,7 @@
 mod schedule;
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -21,6 +22,14 @@ use plughost_core::{
 use super::{Command, HandBack, Pipeline, Work, audio};
 use crate::Responder;
 use schedule::Schedule;
+
+static KEEPS_ITS_CLASS: AtomicBool = AtomicBool::new(false);
+
+/// Has the realtime worker of this process stay at the priority of its class where Windows'
+/// MMCSS is not there, and not become time critical. Called before [`run`](crate::run).
+pub fn keep_class() {
+    KEEPS_ITS_CLASS.store(true, Ordering::Relaxed);
+}
 
 /// The installed ring and the worker's local copy of the quantum it processes.
 pub(crate) struct Transport {

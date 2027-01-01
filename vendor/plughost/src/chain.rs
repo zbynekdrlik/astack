@@ -274,13 +274,27 @@ pub enum Ask {
         slot: usize,
     },
     /// As [`Chain::set_host_bypass`]. Under a running realtime endpoint it takes effect at once,
-    /// also while the helper is at the editors it was asked for before.
+    /// also while the helper is at something else.
     SetHostBypass {
         /// The plugin.
         slot: usize,
         /// Whether the host bypasses it.
         enabled: bool,
     },
+}
+
+impl Ask {
+    fn request(self) -> Request<'static> {
+        match self {
+            Ask::OpenEditorWithoutFocus { slot } => Request::OpenEditor {
+                slot,
+                activate: false,
+            },
+            Ask::CloseEditor { slot } => Request::CloseEditor { slot },
+            Ask::EditorWindow { slot } => Request::EditorWindow { slot },
+            Ask::SetHostBypass { slot, enabled } => Request::SetHostBypass { slot, enabled },
+        }
+    }
 }
 
 /// What [`Chain::answer`] has.
@@ -1109,16 +1123,7 @@ impl Chain {
     /// Fails with [`Error::Input`] for a slot the chain does not have, and a
     /// [helper failure](crate::Chain#helper-failures).
     pub fn ask(&mut self, ask: Ask) -> Result<(), Error> {
-        let request = match ask {
-            Ask::OpenEditorWithoutFocus { slot } => Request::OpenEditor {
-                slot,
-                activate: false,
-            },
-            Ask::CloseEditor { slot } => Request::CloseEditor { slot },
-            Ask::EditorWindow { slot } => Request::EditorWindow { slot },
-            Ask::SetHostBypass { slot, enabled } => Request::SetHostBypass { slot, enabled },
-        };
-        let result = self.helper.ask(request, self.timeouts.control);
+        let result = self.helper.ask(ask.request(), self.timeouts.control);
         self.noted(result)
     }
 
@@ -1144,6 +1149,62 @@ impl Chain {
             Some(Response::EditorWindow(window)) => Ok(Some(Answer::EditorWindow(window))),
             Some(_) => Err(self.protocol_error()),
         }
+    }
+
+    /// Whether an answer that does not come within the control timeout leaves the helper as it
+    /// is: the call fails with [`Error::Busy`] then, and the answer is thrown away when it comes.
+    /// A plugin with a dialog open holds the helper's main thread in there for as long as it is
+    /// open, and the processing thread goes on. A chain that recovers this one begins without it.
+    pub fn set_patient(&mut self, patient: bool) {
+        self.helper.set_patient(patient);
+    }
+
+    /// Whether the helper still owes an answer that nobody waits for any more.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a [helper failure](crate::Chain#helper-failures).
+    pub fn is_behind(&mut self) -> Result<bool, Error> {
+        Ok(!self.catches_up(Duration::from_millis(1))?)
+    }
+
+    /// Whether the helper owes no such answer any more within `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a [helper failure](crate::Chain#helper-failures).
+    pub fn catches_up(&mut self, timeout: Duration) -> Result<bool, Error> {
+        let caught_up = self.helper.caught_up(timeout);
+        self.noted(caught_up)
+    }
+
+    /// Whether the helper's main thread answers within `timeout`. One that is behind is not asked.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a [helper failure](crate::Chain#helper-failures).
+    pub fn is_free(&mut self, timeout: Duration) -> Result<bool, Error> {
+        if self.is_behind()? {
+            return Ok(false);
+        }
+        self.helper.set_patient(true);
+        let answer = self.request(Request::EditorOpen { slot: 0 }, timeout);
+        self.helper.set_patient(false);
+        match answer {
+            Err(Error::Busy) => Ok(false),
+            answer => answer.map(|_| true),
+        }
+    }
+
+    /// As [`Chain::ask`], for who does not want the answer: [`Chain::answer`] does not have it.
+    /// No answer of [`Chain::answer`] may be left.
+    ///
+    /// # Errors
+    ///
+    /// As [`Chain::ask`].
+    pub fn tell(&mut self, ask: Ask) -> Result<(), Error> {
+        let result = self.helper.tell(ask.request(), self.timeouts.control);
+        self.noted(result)
     }
 
     fn request(&mut self, request: Request<'_>, timeout: Duration) -> Result<Response, Error> {

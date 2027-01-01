@@ -37,10 +37,12 @@ its answers:
 
 Where Windows' service for sound (MMCSS) is switched off, as on a computer whose
 DAWs it troubles, the worker becomes time critical instead of running like any
-other thread (`src/process/realtime/schedule.rs`).
+other thread (`src/process/realtime/schedule.rs`), unless the process said before that
+it keeps its class: `keep_class` in `src/process/realtime.rs`, which `src/lib.rs`
+gives out (#52).
 
-The thread that reads the requests makes a switch of a plug-in itself while the
-main thread is at a window, which may take seconds (#44): `src/meanwhile.rs` is
+The thread that reads the requests makes a switch of a plug-in itself, as the
+main thread may be at a window or in a dialog (#44, #51): `src/meanwhile.rs` is
 new, with its calls in `src/lib.rs`, `src/host.rs`, `src/host/bypass.rs` and
 `src/host/realtime.rs`, and `Work::Switch` in `src/process.rs` and
 `src/process/realtime.rs`.
@@ -67,6 +69,10 @@ that play nothing after a new start, so `RealtimeEndpoint::generation` tells of 
 - `src/chain.rs` and `src/helper.rs`: `Chain::ask` and `Chain::answer`, which do not
   wait, so that somebody looks after the chain while a window opens (#44), and
   `Chain::calling`, which plug-ins its two threads are in.
+- `src/helper.rs`, `src/chain.rs` and `src/errors.rs`: an answer that does not come
+  in time leaves the helper as it is when that was asked for, and is thrown away
+  when it comes (#51): `Chain::set_patient`, `is_behind`, `catches_up`, `is_free`, `tell` and
+  `Error::Busy`.
 - `src/scan/mod.rs`: `Scanner::inspect_controlled`, a look into a file in the
   background that can be stopped, so that the end of a program does not wait for a
   plug-in that never loads (#42, the last test of `tests/direct.rs`).
