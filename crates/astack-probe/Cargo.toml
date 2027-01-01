@@ -1,0 +1,26 @@
+[package]
+name = "astack-probe"
+description = "Tests on a computer with the real plug-ins whether astack-host loads, plays and shows them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-core.workspace = true
+astack-host.workspace = true
+astack-loudness.workspace = true
+astack-window.workspace = true
+clap = { version = "4.5", features = ["derive"] }
+hound = "3.5"
+tempfile = "3"
+
+[dev-dependencies]
+astack-testplug.workspace = true
+jpeg-decoder = { version = "0.3", default-features = false }
