@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use plughost::{ChainCanceller, RealtimeConfig, RealtimeStatus};
 use serde::{Deserialize, Serialize};
@@ -164,6 +164,26 @@ pub(crate) fn use_door() -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the program with the sound still hands blocks over.
+#[derive(Default)]
+pub(crate) struct Pulse {
+    newest: u64,
+    at: Option<Instant>,
+}
+
+impl Pulse {
+    /// After so long without a block there is none.
+    const GONE: Duration = Duration::from_millis(500);
+
+    pub(crate) fn is_there(&mut self, memory: &Memory, now: Instant) -> bool {
+        let newest = memory.sound(Sound::Newest).load(Ordering::Acquire);
+        if newest != self.newest {
+            (self.newest, self.at) = (newest, Some(now));
+        }
+        (self.at).is_some_and(|at| now.duration_since(at) < Self::GONE)
+    }
+}
+
 /// Puts what the two other programs say into `status`.
 pub(crate) fn tell(memory: &Memory, status: &mut RealtimeStatus) {
     let sound = |word| memory.sound(word).load(Ordering::Acquire);
@@ -186,4 +206,49 @@ pub(crate) fn tell(memory: &Memory, status: &mut RealtimeStatus) {
 pub(crate) fn refused_by(memory: &Memory) -> Option<usize> {
     let place = memory.plugins(Plugins::RefusedBy).load(Ordering::Relaxed);
     usize::try_from(place).ok()?.checked_sub(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_door_is_told_to_the_plug_ins_process_as_text() {
+        for (file, has_key) in [("/dev/shm/a b", true), ("x", false)] {
+            let door = Door {
+                file: file.into(),
+                rate: 96_000,
+                frames: 128,
+                has_key,
+            };
+            let text = door.to_variable();
+            let text = text.to_str().expect("it is text");
+            assert_eq!(Door::from_variable(text), Some(door));
+        }
+        assert_eq!(Door::from_variable("96000 128 1"), None);
+        assert_eq!(Door::from_variable("x 128 1 file"), None);
+    }
+
+    /// A gain is told only while there is sound that has one.
+    #[test]
+    fn the_sound_is_gone_half_a_second_after_its_last_block() {
+        let path = memory::create(4, false).expect("a file");
+        let door = Door {
+            file: path.to_path_buf(),
+            rate: 48_000,
+            frames: 4,
+            has_key: false,
+        };
+        let memory = Memory::open(&door).expect("it is there");
+        let mut pulse = Pulse::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(!pulse.is_there(&memory, at(0)), "nobody has come yet");
+        memory.sound(Sound::Newest).store(7, Ordering::Relaxed);
+        assert!(pulse.is_there(&memory, at(100)));
+        assert!(pulse.is_there(&memory, at(599)));
+        assert!(!pulse.is_there(&memory, at(600)));
+        memory.sound(Sound::Newest).store(8, Ordering::Relaxed);
+        assert!(pulse.is_there(&memory, at(900)));
+    }
 }

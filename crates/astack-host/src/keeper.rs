@@ -120,6 +120,7 @@ impl Keeper {
                 overruns: Retries::default(),
                 overflows: 0,
                 resume: Instant::now(),
+                pulse: direct::Pulse::default(),
                 looked: Instant::now(),
                 stuck: Duration::ZERO,
                 done: 0,
@@ -351,6 +352,8 @@ struct Watch {
     /// Until then they are left out: heard for a moment only, dropped and heard
     /// again, they do more harm than good.
     resume: Instant,
+    /// Of a chain within the block.
+    pulse: direct::Pulse,
     /// When the process was looked at last.
     looked: Instant,
     /// How long it has had work without finishing any.
@@ -680,7 +683,7 @@ impl Watch {
     }
 
     fn report(&mut self, now: Instant) {
-        self.shared.listen();
+        self.shared.listen(&mut self.pulse, now);
         let Some(status) = self.status() else {
             return;
         };

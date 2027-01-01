@@ -76,6 +76,8 @@ pub struct DirectChain {
     is_handed: bool,
     /// The plug-ins' own delay.
     own: usize,
+    /// As the keeper told it last.
+    told: usize,
     patience: Patience,
 }
 
@@ -104,10 +106,12 @@ impl DirectChain {
             pending: None,
             is_handed: false,
             own: 0,
+            told: 0,
             patience: Patience::new(door.rate as usize / door.frames),
             memory,
         };
-        chain.own = chain.told_delay();
+        chain.told = chain.told_delay();
+        chain.own = chain.told;
         Ok(chain)
     }
 
@@ -134,7 +138,7 @@ impl DirectChain {
         let sound = sound.map(|channel| &channel[..frames]);
         self.cover.push(sound);
         self.pending = Some(frames);
-        self.is_handed = (1..=self.memory.frames()).contains(&frames) && {
+        self.is_handed = frames != 0 && {
             self.last += 1;
             let is_handed = self.memory.hand(self.last, sound, key);
             self.memory.ring();
@@ -144,13 +148,17 @@ impl DirectChain {
 
     /// Waits for the block that was handed over last until the moment `until`, and
     /// not any longer whatever the plug-ins do. `heard` is as long as that
-    /// block was; without one there is silence.
+    /// block was; what is longer is silent, and all of it without a block.
     ///
     /// It waits without sleeping, as a sleep may be longer than the block.
     pub fn take(&mut self, heard: [&mut [f64]; 2], until: Instant) {
-        let Some(frames) = self.pending.take() else {
-            return heard.into_iter().for_each(|channel| channel.fill(0.0));
-        };
+        let block = self.pending.take().unwrap_or(0);
+        let heard = heard.map(|channel| {
+            let (block, rest) = channel.split_at_mut(block.min(channel.len()));
+            rest.fill(0.0);
+            block
+        });
+        let frames = heard[0].len().min(heard[1].len());
         // Nothing is heard of it, so nothing changes by it either.
         if frames == 0 {
             return;
@@ -158,7 +166,12 @@ impl DirectChain {
         let is_wanted = self.memory.keeps(Keeps::Off).load(Ordering::Relaxed) == 0;
         let is_there = self.is_handed && self.come(until);
         if !is_there {
-            self.own = self.told_delay();
+            // What the keeper knows of a new start counts until the plug-ins say
+            // it themselves.
+            let told = self.told_delay();
+            if told != self.told {
+                (self.told, self.own) = (told, told);
+            }
             if is_wanted {
                 self.count(Sound::Dry);
             }
@@ -167,7 +180,7 @@ impl DirectChain {
         let plugins = is_there.then(|| [&left[..frames], &right[..frames]]);
         // The dry sound waits for the end of its block, that of a live chain for
         // the beginning of the next one.
-        let way = self.own + frames;
+        let way = self.own + block;
         let energy = self.cover.hear(plugins, is_wanted, way, heard);
         let gain = self.gain.add(energy, frames, f64::from(self.rate));
         let gain = gain.unwrap_or(f64::NAN).to_bits();
@@ -187,6 +200,9 @@ impl DirectChain {
     /// Waits for the block, and says whether it is sound that can be heard.
     fn come(&mut self, until: Instant) -> bool {
         let Some(back) = self.wait(until) else {
+            if self.is_unsettled() {
+                return false;
+            }
             (self.memory.sound(Sound::GivenUp)).store(self.last, Ordering::Release);
             self.count(Sound::Missed);
             self.patience.missed();
@@ -197,7 +213,11 @@ impl DirectChain {
         }
         // No more than the dry sound can wait for.
         let own = usize::try_from(back.latency).unwrap_or(usize::MAX);
-        self.own = own.min(self.rate as usize);
+        let own = own.min(self.rate as usize);
+        // The dry sound goes to the new place first, without a step.
+        if std::mem::replace(&mut self.own, own) != own {
+            return false;
+        }
         let is_filled = back.since == ALWAYS || back.since >= back.latency;
         is_filled && self.patience.came()
     }
@@ -212,10 +232,15 @@ impl DirectChain {
                 }
                 std::hint::spin_loop();
             }
-            if Instant::now() >= until {
+            if Instant::now() >= until || self.is_unsettled() {
                 return None;
             }
         }
+    }
+
+    /// The plug-ins do not run just now, or start again.
+    fn is_unsettled(&self) -> bool {
+        self.memory.keeps(Keeps::Unsettled).load(Ordering::Acquire) != 0
     }
 
     fn told_delay(&self) -> usize {
