@@ -621,3 +621,70 @@ fn the_louder_side_rules_the_limiter() {
         near(right[400], r * ceiling, 1e-9);
     }
 }
+
+#[test]
+fn no_sound_is_too_loud_for_the_ceiling_of_the_limiter() {
+    // As loud as a mixer lets a sound be, and raised by the most there is.
+    for ceiling_db in [-33.0, -12.0, 0.0] {
+        let settings = SumLimiterSettings {
+            gain_db: 36.0,
+            ceiling_db,
+        };
+        let mut device = SumLimiter::made(&settings, RATE);
+        let heard = run(&mut device, &vec![1e6; 2_000]);
+        let ceiling = 10_f64.powf(ceiling_db / 20.0);
+        near(heard[1_999], ceiling, 1e-4 * ceiling);
+    }
+}
+
+#[test]
+fn the_limiter_glides_to_another_ceiling() {
+    let mut device = SumLimiter::made(&limiter(), RATE);
+    run(&mut device, &[1.0; 1_000]);
+    let lower = SumLimiterSettings {
+        ceiling_db: -24.0,
+        ..limiter()
+    };
+    device.adjust(&lower, true);
+    let heard = run(&mut device, &[1.0; 2_000]);
+    let [from, to] = [-12.0, -24.0].map(|db| 10_f64.powf(db / 20.0));
+    // Half of the 10 ms, and the middle of its slope.
+    near(heard[480 + 64], f64::midpoint(from, to), 1e-3);
+    near(heard[1_999], to, 1e-9);
+}
+
+#[test]
+fn the_limiter_tells_what_it_lowers_without_its_gain() {
+    let settings = SumLimiterSettings {
+        gain_db: 6.0,
+        ..limiter()
+    };
+    let mut device = SumLimiter::made(&settings, RATE);
+    run(&mut device, &[1.0; 500]);
+    near(20.0 * device.take_lowest().log10(), -18.0, 1e-6);
+}
+
+#[test]
+fn a_broken_side_does_not_lower_the_other_one() {
+    for broken in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for side in [0, 1] {
+            let mut device = SumLimiter::made(&limiter(), RATE);
+            let mut sound = [vec![0.1; 1_000], vec![0.1; 1_000]];
+            sound[side][300] = broken;
+            let [left, right] = &mut sound;
+            device.process([left, right], [&[], &[]]);
+            let late = device.latency();
+            assert!(sound[1 - side][late..].iter().all(|x| *x == 0.1));
+            assert!(sound[side][late + 301..].iter().all(|x| *x == 0.1));
+        }
+    }
+}
+
+#[test]
+fn a_restart_of_a_limiter_that_is_off_forgets_the_sound_too() {
+    let mut device = SumLimiter::made(&limiter(), RATE);
+    device.adjust(&limiter(), false);
+    run(&mut device, &[0.1; 2_000]);
+    device.restart();
+    assert_eq!(run(&mut device, &[0.0; 200]), [0.0; 200]);
+}
