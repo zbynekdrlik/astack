@@ -65,6 +65,9 @@ impl Direct {
         if self.frames == 0 || self.rate == 0 {
             return Err(HostError::door("a block has no length"));
         }
+        if plugins == 0 {
+            return Err(HostError::door("there are no plug-ins"));
+        }
         if !self.names.is_empty() && self.names.len() != plugins {
             let names = self.names.len();
             return Err(HostError::door(format!("{names} names for {plugins}")));
@@ -171,13 +174,14 @@ impl Door {
     /// [`Failure::NotStarted`](crate::Failure::NotStarted) and tries again, as
     /// after a crash. [`Event::Started`](crate::Event::Started) comes with the
     /// first success. What is switched before then ([`Keeper::set_on`],
-    /// [`Keeper::set_plugin_on`]) holds for the plug-ins that come; a switch of one
-    /// plug-in waits while they are being loaded.
+    /// [`Keeper::set_plugin_on`]) holds for the plug-ins that come. Nothing waits
+    /// for a plug-in that takes long: whatever else the keeper is asked for is
+    /// [`HostError::Down`] until then.
     ///
     /// # Errors
     ///
     /// Fails for a [`Direct`] that does not fit the plug-ins: no length of a block,
-    /// a place that is not there, not one name for each. What is wrong with a
+    /// no plug-ins, a place that is not there, not one name for each. What is wrong with a
     /// plug-in is told by the keeper.
     pub fn open_at_once(
         application: &Path,
@@ -188,7 +192,7 @@ impl Door {
         let shared = Arc::new(Shared::with_memory(0, memory));
         shared.unsettle(true);
         let names = Arc::new(OnceLock::new());
-        let start = Arc::new(Mutex::new(Start::default()));
+        let start = Arc::new(Mutex::new(Start::first()));
         let (application, plugins) = (application.to_path_buf(), plugins.to_vec());
         let places = plugins.len();
         let (theirs, starts) = (Arc::clone(&shared), Arc::clone(&start));

@@ -142,6 +142,18 @@ pub(crate) struct Ready {
     pub(crate) latency: usize,
 }
 
+impl Ready {
+    /// Switches a plug-in before anybody looks after the process.
+    pub(crate) fn switch(&mut self, slot: usize, on: bool) {
+        if let Some(slot) = self.snapshot.get_mut(slot) {
+            slot.host_bypass = !on;
+        }
+        // One that fails now is found by whoever looks after it, and the next
+        // one has the change.
+        let _ = self.chain.inner.set_host_bypass(slot, !on);
+    }
+}
+
 /// Starts one in `place`, its room with its variables.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start(

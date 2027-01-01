@@ -8,6 +8,7 @@ No sound changes. A chain within the block is there before its plug-ins are, so 
 
 - `Door::open_at_once`: the door and its keeper are there at once, and the plug-ins are loaded meanwhile. Until they run, the sound goes on as loud as `stand_in_at` says, and then they fade in. When they cannot be loaded, the keeper tells why (`Event::Failed` with `Failure::NotStarted`) and tries again as after a crash. `Keeper::names` is empty until the first success; `set_on` and `set_plugin_on` hold for the plug-ins that come. `Door::open` waits for them as before.
 - `Direct::names`: what each plug-in is expected to call itself, without its version. Another one in its file is not loaded (`HostError::OtherPlugin`).
+- `Keeper::set_plugin_on` waits for no start of the plug-ins' process any more, neither the first nor a later one, which took a minute with a plug-in that hangs in it. The switch holds when they run.
 - The next one can go through a door as soon as the last one left it. While the same program was just starting a process, it was told that somebody else is in it.
 
 What to do: whoever makes a `Direct` adds `names: vec![]`. A `match` over all of `HostError` gets one more case.

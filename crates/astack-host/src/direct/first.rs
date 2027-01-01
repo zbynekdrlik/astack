@@ -19,7 +19,6 @@ use crate::way::Shared;
 pub(super) struct First {
     pub(super) application: PathBuf,
     pub(super) plugins: Vec<Plugin>,
-    /// What is switched meanwhile is written here.
     pub(super) direct: Direct,
     pub(super) shared: Arc<Shared>,
     pub(super) start: Arc<Mutex<Start>>,
@@ -55,31 +54,30 @@ impl First {
                     }
                 }
             }
+            // Nobody gives other orders before the plug-ins ran once.
             match orders.recv_timeout(WATCH) {
-                Ok(Command::End) | Err(RecvTimeoutError::Disconnected) => return,
-                Ok(Command::Switch(slot, on, answer)) => {
-                    self.direct.off.retain(|off| *off != slot);
-                    if !on {
-                        self.direct.off.push(slot);
-                    }
-                    let _ = answer.send(Ok(()));
-                }
-                Ok(order) => order.refuse(),
+                Ok(_) | Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {}
             }
         }
     }
 
-    fn load(&self) -> Result<Ready, Fault> {
+    fn load(&mut self) -> Result<Ready, Fault> {
         let canceller = ChainCanceller::new();
-        let scan = {
+        let (scan, switched) = {
             let mut start = lock(&self.start);
             if start.ending {
                 return Err(HostError::Down.into());
             }
             start.running = Some(canceller.clone());
-            start.scan.clone()
+            (start.scan.clone(), start.switched())
         };
+        for (slot, on) in switched {
+            self.direct.off.retain(|off| *off != slot);
+            if !on {
+                self.direct.off.push(slot);
+            }
+        }
         let stops = (&canceller, &scan);
         let started = (self.direct).start(&self.application, &self.plugins, stops);
         lock(&self.start).running = None;
@@ -87,7 +85,7 @@ impl First {
     }
 
     /// The keeper of plug-ins that run.
-    fn go_on(self, ready: Ready, mut retries: Retries) -> Watch {
+    fn go_on(self, mut ready: Ready, mut retries: Retries) -> Watch {
         let Self {
             direct,
             shared,
@@ -98,14 +96,16 @@ impl First {
         } = self;
         retries.started(Instant::now());
         let _ = names.set(ready.chain.names().to_vec());
-        let sound = Arc::clone(&shared);
+        for (slot, on) in lock(&start).runs() {
+            ready.switch(slot, on);
+        }
         (shared.latency).store(ready.latency, Ordering::Release);
         if let Some(memory) = &shared.far {
             (memory.keeps(Keeps::Latency)).store(ready.latency as u64, Ordering::Relaxed);
         }
-        let watch = Watch::new(ready, shared, start, tells, direct.keeping(), retries);
-        sound.unsettle(false);
-        watch
+        // Before it is looked at, as that may find that they are gone again.
+        shared.unsettle(false);
+        Watch::new(ready, shared, start, tells, direct.keeping(), retries)
     }
 
     /// What to call the plug-in at `slot` before it has said its name.

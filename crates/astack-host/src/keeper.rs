@@ -63,26 +63,6 @@ pub(crate) enum Command {
     End,
 }
 
-impl Command {
-    /// Says that there are no plug-ins just now.
-    pub(crate) fn refuse(self) {
-        fn no<T>(answer: &Answer<T>) {
-            let _ = answer.send(Err(HostError::Down));
-        }
-        match self {
-            Self::Save(answer) => no(&answer),
-            Self::Open(_, answer) => no(&answer),
-            Self::HasWindow(answer) => no(&answer),
-            Self::Knobs(_, answer) => no(&answer),
-            Self::Words(_, _, _, answer) => no(&answer),
-            Self::Close(_, answer) | Self::Turn(_, _, _, answer) | Self::Switch(_, _, answer) => {
-                no(&answer);
-            }
-            Self::End => {}
-        }
-    }
-}
-
 /// A window that was opened.
 pub(crate) enum Opened {
     Here(Window),
@@ -99,6 +79,34 @@ pub(crate) struct Start {
     pub(crate) running: Option<ChainCanceller>,
     /// Of the look into the plug-ins' files before the first start.
     pub(crate) scan: ScanControl,
+    /// The plug-ins have not run yet.
+    is_first: bool,
+    /// They do not run just now. The keeper's thread may be busy with a start for
+    /// as long as a plug-in takes that hangs, so nobody waits for it then.
+    is_down: bool,
+    /// What was switched meanwhile: the places, and whether they are on.
+    switched: Vec<(usize, bool)>,
+}
+
+impl Start {
+    /// Of plug-ins that are still to be loaded.
+    pub(crate) fn first() -> Self {
+        Self {
+            is_first: true,
+            is_down: true,
+            ..Self::default()
+        }
+    }
+
+    /// The plug-ins run. What was switched until now is the caller's to do.
+    pub(crate) fn runs(&mut self) -> Vec<(usize, bool)> {
+        (self.is_first, self.is_down) = (false, false);
+        self.switched()
+    }
+
+    pub(crate) fn switched(&mut self) -> Vec<(usize, bool)> {
+        std::mem::take(&mut self.switched)
+    }
 }
 
 /// What a keeper has to know of its chain.
@@ -332,10 +340,20 @@ impl Keeper {
         if slot >= self.places {
             return Err(HostError::no_place(slot));
         }
+        {
+            let mut start = lock(&self.start);
+            if start.is_down {
+                start.switched.push((slot, on));
+                return Ok(());
+            }
+        }
         self.ask(|answer| Command::Switch(slot, on, answer))
     }
 
     fn ask<T>(&self, command: impl FnOnce(Answer<T>) -> Command) -> Result<T, HostError> {
+        if lock(&self.start).is_first {
+            return Err(HostError::Down);
+        }
         let (answer, answered) = sync_channel(1);
         self.commands
             .send(command(answer))
@@ -582,6 +600,14 @@ impl Watch {
         }
     }
 
+    /// What was switched while there was no process.
+    fn switch_all(&mut self, switched: Vec<(usize, bool)>) {
+        for (slot, on) in switched {
+            // The next process has what this one does not take.
+            let _ = self.switch(slot, on);
+        }
+    }
+
     fn save(&mut self) -> Result<Vec<Option<SavedState>>, HostError> {
         self.snapshot = self.chain.inner.snapshot()?.slots;
         let state = |slot: &ChainSlot| {
@@ -701,6 +727,7 @@ impl Watch {
     fn fail(&mut self, how: Failure, plugin: Option<String>, reason: String) {
         self.shared.unsettle(true);
         self.chain.inner.canceller().cancel();
+        lock(&self.start).is_down = true;
         let now = Instant::now();
         let again_in = self.retries.failed(now);
         self.again = Some(now + again_in);
@@ -714,13 +741,15 @@ impl Watch {
 
     fn start_again(&mut self) {
         let canceller = ChainCanceller::new();
-        {
+        let switched = {
             let mut start = lock(&self.start);
             if start.ending {
                 return;
             }
             start.running = Some(canceller.clone());
-        }
+            start.switched()
+        };
+        self.switch_all(switched);
         let chain = &mut self.chain.inner;
         let started = chain.recover_realtime_with_canceller(&self.snapshot, &canceller);
         lock(&self.start).running = None;
@@ -729,6 +758,11 @@ impl Watch {
                 // The old one ends its process on another thread.
                 self.chain.inner = chain;
                 self.again = None;
+                let switched = lock(&self.start).runs();
+                self.switch_all(switched);
+                if self.again.is_some() {
+                    return;
+                }
                 self.stuck = Duration::ZERO;
                 self.measured.before += std::mem::take(&mut self.measured.cpu);
                 self.retries.started(Instant::now());

@@ -60,7 +60,7 @@ that play nothing after a new start, so `RealtimeEndpoint::generation` tells of 
 - `src/realtime.rs`: `RealtimeConfig::patience` and the words about it.
 - `src/scan/mod.rs`: `Scanner::inspect_controlled`, a look into a file in the
   background that can be stopped, so that the end of a program does not wait for a
-  plug-in that never loads (#42, the last two tests of `tests/direct.rs`).
+  plug-in that never loads (#42, the last test of `tests/direct.rs`).
 - `src/chain.rs`: `Chain::set_control_timeout`. A plug-in that starts may take
   longer for an answer than one that runs, which nobody looks after meanwhile.
 
