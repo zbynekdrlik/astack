@@ -746,3 +746,34 @@ fn a_second_of_the_other_kind_changes_nothing() {
         }
     }
 }
+
+#[test]
+fn a_rest_of_the_music_does_not_count_as_the_speaker() {
+    let mut it = rider();
+    after(&mut it, 30, SONG, -14.0);
+    after(&mut it, 2, TALK, -14.0);
+    is(after(&mut it, 1, TALK, -14.9), 0.0);
+    is(after(&mut it, 2, TALK, -35.0), 0.0);
+    is(after(&mut it, 1, TALK, -35.0), 1.0);
+    is(after(&mut it, 11, TALK, -35.0), 12.0);
+    // Somebody too loud is led down from the second one on.
+    let mut it = rider();
+    after(&mut it, 30, SONG, -14.0);
+    after(&mut it, 2, TALK, -8.0);
+    is(after(&mut it, 1, TALK, -8.0), 0.0);
+    is(after(&mut it, 1, TALK, -8.0), -1.0);
+}
+
+#[test]
+fn after_a_pause_the_first_word_counts() {
+    // At this loudness there is a pause, as if nothing had been told.
+    for before in [None, Some(-50.0)] {
+        let mut it = rider();
+        if let Some(loudness) = before {
+            after(&mut it, 9, None, loudness);
+        }
+        after(&mut it, 2, TALK, -25.0);
+        after(&mut it, 1, TALK, -25.0);
+        is(after(&mut it, 5, TALK, -45.0), 3.0);
+    }
+}

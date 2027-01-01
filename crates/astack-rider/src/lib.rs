@@ -176,11 +176,17 @@ pub struct Rider {
     /// What was told last, and how many seconds are still to be left out.
     told: Option<Kind>,
     settles: u32,
+    /// How loud the newest second was, and whether anything sounded right before
+    /// what is told now.
+    newest: f64,
+    sounded: bool,
     /// The kind that is followed, how many seconds of it counted, and for how
     /// many nothing was told since.
     last: Option<Kind>,
     lasts: u32,
     away: u32,
+    /// Whether what was heard of this speaker may hold the sound before.
+    has_rest: bool,
     /// The gain now, in dB.
     gain: f64,
     /// The gain music had last, and whether it is still on the way back to it.
@@ -202,9 +208,12 @@ impl Rider {
             music: Lasting::new(),
             told: None,
             settles: 0,
+            newest: f64::NEG_INFINITY,
+            sounded: false,
             last: None,
             lasts: 0,
             away: 0,
+            has_rest: false,
             gain: 0.0,
             music_had: None,
             returns: false,
@@ -247,14 +256,19 @@ impl Rider {
     /// that of its words, of music the short-term one. Gives the gain in dB.
     ///
     /// After a change the first two seconds are left out, as that loudness still
-    /// holds the sound before it; a flicker as short as that changes nothing. Somebody
-    /// who is softer than the one before is told apart only by what is between
-    /// them, so a silence should be told as nothing.
+    /// holds the sound before it; a flicker as short as that changes nothing. When
+    /// speech follows a sound, its first second after that is forgotten again, as it
+    /// may hold a rest of it.
+    ///
+    /// Somebody who is softer than the one before is told apart only by what is
+    /// between them, so a silence should be told as nothing.
     pub fn second(&mut self, kind: Option<Kind>, loudness: f64) -> f64 {
         if self.told != kind {
             self.told = kind;
             self.settles = SETTLES;
+            self.sounded = self.newest > PAUSE;
         }
+        self.newest = loudness;
         let settled = self.settles == 0;
         self.settles = self.settles.saturating_sub(1);
         if kind.is_none() {
@@ -275,6 +289,7 @@ impl Rider {
             self.speech.clear();
             self.minutes.clear();
             self.before = None;
+            self.has_rest = self.sounded;
             self.returns = self.music_had.is_some();
         }
         self.away = 0;
@@ -337,6 +352,13 @@ impl Rider {
 
     /// Where the gain goes in speech, and how fast up and down.
     fn speech(&mut self, loudness: f64) -> (f64, f64, f64) {
+        // The first second may hold a rest of the sound before. In the words of
+        // somebody soft that is as loud as it was, and they are gaps beside it.
+        if self.has_rest && self.lasts == 2 {
+            self.speech.clear();
+            self.minutes.clear();
+        }
+        self.has_rest &= self.lasts < 2;
         self.speech.push(loudness);
         self.turn();
         let shout = if self.lasts > FRESH {
@@ -352,6 +374,9 @@ impl Rider {
         } else {
             self.speech_goes(lately)
         };
+        if self.has_rest {
+            return (self.gain, FAST, FAST);
+        }
         // Down at once as far as it is too loud, and never slower for that.
         let most = self.settings.speech.to_lufs + TOO_LOUD - self.speech.middle(PHRASE);
         (to.min(most.max(-self.settings.most_db)), FAST, FAST)
