@@ -131,12 +131,19 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.1
       - name: Line coverage against the floor
+        # Without it, as the cache sets it, the same function gets another shape
+        # in each test program, and what was counted for it is thrown away ("144
+        # functions have mismatched data"): 25 lines not reached instead of 16.
+        env:
+          CARGO_INCREMENTAL: 1
         run: cargo llvm-cov --locked --workspace --exclude astack-host --exclude astack-window --exclude astack-testplug --exclude astack-probe --summary-only --fail-under-lines "$(cat .github/coverage-floor)"
       - name: A display in memory for the windows of plug-ins
         run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends xvfb
       # A floor of their own: half of them runs in other processes, which some
       # tests kill, and what is for Windows is not built here.
       - name: Line coverage of what hosts plug-ins against its floor
+        env:
+          CARGO_INCREMENTAL: 1
         run: cargo llvm-cov --locked -p astack-host -p astack-window --ignore-filename-regex '(vendor|astack-core|astack-testplug)/' --summary-only --fail-under-lines "$(cat .github/coverage-floor-host)"
 
   version:

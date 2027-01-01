@@ -1,7 +1,7 @@
-//! A compressor, a gate, a safety limiter and a limiter for the end of a
-//! programme, stereo and in place.
+//! A compressor, one for a sum, one with three bands, a gate, a safety limiter
+//! and a limiter for the end of a programme, stereo and in place.
 //!
-//! The compressor and the gate are set by numbers that mean what they mean on
+//! The compressors and the gate are set by numbers that mean what they mean on
 //! Ableton Live's. Each states its delay ([`latency`](astack_core::Insert::latency)): its look-ahead, and nothing else. Broken
 //! samples belong into [`astack_core::sanitize`] before they come here.
 //!
@@ -22,10 +22,15 @@
 mod compressor;
 mod dynamics;
 mod gate;
+mod glue;
+mod half_band;
 mod limiter;
+mod multiband;
 mod true_peak_limiter;
 
 pub use compressor::{Compressor, CompressorSettings};
 pub use gate::{Gate, GateSettings};
+pub use glue::{Glue, GlueAttack, GlueRelease, GlueSettings};
 pub use limiter::Limiter;
+pub use multiband::{BandSettings, Multiband, MultibandSettings};
 pub use true_peak_limiter::TruePeakLimiter;

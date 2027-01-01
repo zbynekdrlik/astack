@@ -2,6 +2,16 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.23.0
+
+No sound changes. Two compressors for a sum come in, made after Ableton Live's own (#35).
+
+- `Glue`: as Live's Glue Compressor. It is the circuit that Live's is: the level is taken behind the compression and the soft clip. On renders of Live 12 at 96 kHz it is at most 0.13 dB from it, in stretches of 20 ms. At 48 kHz it sounds the same, but for a steady tone whose wave is a small whole number of samples, which comes out up to 0.6 dB off at 8 kHz and up to 2 dB at 12 kHz, as its phase is. What was not measured cannot be set: the ratio is 4 to 1, the attack 1 or 30 ms, the release 0.6 s or automatic.
+- `Multiband`: as Live's Multiband Dynamics with the soft knee and its level taken as power. Three bands, each lowered over its upper threshold and raised under its lower one. On renders of Live 12 it is at most 0.09 dB from it. The ratios are the numbers that Live's file of a set has: -0.75 is 4 to 1.
+- Both state no delay, as in Live, and take a few hundredths of the time of a block of 128 frames at 96 kHz.
+
+What to do: nothing. Whoever reads the settings out of a set of Live finds them under the names `AboveThreshold`, `AboveRatio`, `BelowThreshold`, `BelowRatio`, `InputGain` and `Gain` of each band.
+
 ## 0.22.1
 
 - A program that is killed left the file of each of its doors behind, in `/dev/shm` and so in memory, or in the folder for temporary files on Windows. The next `Door::open` of any program of the same user clears them away (#44). Files that 0.22.0 or older left are not touched: they are gone from `/dev/shm` when the computer starts again, and on Windows they can be deleted by hand (`astack-door-…` in the folder for temporary files).

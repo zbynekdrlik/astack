@@ -95,8 +95,17 @@ mod tests {
         fn adjust(&mut self, (): &(), _: bool) {}
     }
 
+    /// A mixer calls all of these, whatever a device says of itself.
     #[test]
-    fn who_says_nothing_of_a_gain_lowers_nothing() {
-        assert_eq!(Wire.take_lowest(), 1.0);
+    fn who_says_no_more_than_it_must_lowers_nothing_and_has_no_moment() {
+        assert!(Wire::check(&()).is_ok());
+        let mut wire = Wire;
+        wire.adjust(&(), true);
+        wire.heard_at(480);
+        let (mut left, mut right) = ([0.5, -0.5], [0.25, 1.0]);
+        wire.process([&mut left, &mut right], [&[], &[]]);
+        wire.restart();
+        assert_eq!((left, right), ([0.5, -0.5], [0.25, 1.0]));
+        assert_eq!((wire.latency(), wire.take_lowest()), (0, 1.0));
     }
 }

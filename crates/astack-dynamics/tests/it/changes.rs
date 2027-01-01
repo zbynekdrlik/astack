@@ -4,13 +4,18 @@ use core::f64::consts::TAU;
 use core::ops::Range;
 
 use astack_core::{Adjust, Insert, SettingError};
-use astack_dynamics::{Compressor, CompressorSettings, Gate, GateSettings};
+use astack_dynamics::{
+    Compressor, CompressorSettings, Gate, GateSettings, Glue, GlueSettings, Multiband,
+    MultibandSettings,
+};
+
+use crate::sums::{glue, multiband};
 
 const RATE: u32 = 96_000;
 /// Frames in a millisecond.
 const MS: usize = 96;
 
-/// What the gate and the compressor have in common.
+/// What the devices have in common.
 trait Device: Insert + Sized {
     type Settings;
     fn made(settings: &Self::Settings) -> Self;
@@ -37,6 +42,32 @@ impl Device for Gate {
         Self::new(settings, RATE).unwrap()
     }
     fn change(&mut self, settings: &GateSettings, on: bool) -> Result<(), SettingError> {
+        self.set(settings, on)
+    }
+    fn lowest(&mut self) -> f64 {
+        self.take_lowest()
+    }
+}
+
+impl Device for Glue {
+    type Settings = GlueSettings;
+    fn made(settings: &GlueSettings) -> Self {
+        Self::new(settings, RATE).unwrap()
+    }
+    fn change(&mut self, settings: &GlueSettings, on: bool) -> Result<(), SettingError> {
+        self.set(settings, on)
+    }
+    fn lowest(&mut self) -> f64 {
+        self.take_lowest()
+    }
+}
+
+impl Device for Multiband {
+    type Settings = MultibandSettings;
+    fn made(settings: &MultibandSettings) -> Self {
+        Self::new(settings, RATE).unwrap()
+    }
+    fn change(&mut self, settings: &MultibandSettings, on: bool) -> Result<(), SettingError> {
         self.set(settings, on)
     }
     fn lowest(&mut self) -> f64 {
@@ -357,4 +388,14 @@ fn a_mixer_sets_them_by_one_trait() {
         ..gate()
     };
     is_adjusted::<Gate>(&gate(), &then, &never);
+    let [then, never] = [-30.0, 1.0].map(|threshold_db| GlueSettings {
+        threshold_db,
+        ..glue()
+    });
+    is_adjusted::<Glue>(&glue(), &then, &never);
+    let [then, never] = [300.0, -1.0].map(|low_hz| MultibandSettings {
+        low_hz,
+        ..multiband()
+    });
+    is_adjusted::<Multiband>(&multiband(), &then, &never);
 }

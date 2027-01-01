@@ -22,6 +22,21 @@ pub(crate) fn glide(value: f64, rate: u32) -> Ramp {
     Ramp::new(value, samples(GAIN_MS, f64::from(rate)))
 }
 
+/// A filter's rest that nobody hears, as nothing: numbers that small are slow.
+pub(crate) fn flush(x: f64) -> f64 {
+    if x.abs() < 1e-30 { 0.0 } else { x }
+}
+
+/// A sample as a level is taken of it. A broken one is none, it would never be
+/// forgotten; and none is louder than +180 dB, whose squares are numbers still.
+pub(crate) fn sane(x: f64) -> f64 {
+    if x.is_finite() {
+        x.clamp(-1e9, 1e9)
+    } else {
+        0.0
+    }
+}
+
 /// Whether a device works: switched on or off it glides from one to the other,
 /// and remembers the most it lowered the sound.
 pub(crate) struct Share {
@@ -41,18 +56,26 @@ impl Share {
         self.on.set(f64::from(u8::from(on)));
     }
 
+    /// How much of the device is heard in this frame, from none to one, when it
+    /// lowers the sound by the gain `lowers`.
+    pub fn part(&mut self, lowers: f64) -> f64 {
+        let on = self.on.tick();
+        let heard = if on == 1.0 {
+            lowers
+        } else {
+            1.0 + (lowers - 1.0) * on
+        };
+        self.lowest = self.lowest.min(heard);
+        on
+    }
+
     /// The gain of this frame when the device lowers the sound by the gain
     /// `lowers` and changes its level by `after` behind that.
     pub fn of(&mut self, lowers: f64, after: f64) -> f64 {
-        let on = self.on.tick();
-        if on == 0.0 {
-            return 1.0;
-        }
+        let on = self.part(lowers);
         if on == 1.0 {
-            self.lowest = self.lowest.min(lowers);
             return lowers * after;
         }
-        self.lowest = self.lowest.min(1.0 + (lowers - 1.0) * on);
         1.0 + (lowers * after - 1.0) * on
     }
 
