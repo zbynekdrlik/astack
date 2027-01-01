@@ -35,6 +35,9 @@ pub enum Error {
         /// Zero-based plugin slot when attributable to one slot; otherwise `None`.
         slot: Option<usize>,
     },
+    /// The helper did not respond within the operation's timeout, and runs on, as
+    /// [`Chain::set_patient`](crate::Chain::set_patient) asked for.
+    Busy,
     /// A [`ChainCanceller`](crate::ChainCanceller) terminated the helper during this call, or
     /// before it.
     Cancelled {
@@ -114,6 +117,7 @@ impl fmt::Display for Error {
                 f.write_str("the helper stopped responding and was terminated")?;
                 slot(f, which)
             }
+            Error::Busy => f.write_str("the helper does not respond, and runs on"),
             Error::Cancelled { slot: which } => {
                 f.write_str("the call was cancelled and the helper was terminated")?;
                 slot(f, which)
@@ -201,7 +205,7 @@ impl Error {
                 FailureKind::Protocol
             }
             Self::Crashed { .. } => FailureKind::Crashed,
-            Self::TimedOut { .. } => FailureKind::TimedOut,
+            Self::TimedOut { .. } | Self::Busy => FailureKind::TimedOut,
             Self::Cancelled { .. } => FailureKind::Cancelled,
             Self::Operation { failure, .. } => failure.kind,
             Self::NotPrepared => FailureKind::NotPrepared,

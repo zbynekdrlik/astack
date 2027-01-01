@@ -14,6 +14,7 @@ use plughost::{
 
 use crate::chain::{Chain, Fault, HostError, Places, Plugin, Sound};
 use crate::gather::Single;
+use crate::held::{Given, Held, Lost, Settings};
 use crate::keeper::{Keeper, Keeping};
 use crate::live::{AHEAD, Setting, added};
 use crate::room::Room;
@@ -63,13 +64,13 @@ pub(crate) struct Here {
 /// Starts a process with `plugins` in it, stereo. `application` is the
 /// executable that calls [`run_if_helper`](crate::run_if_helper). While it
 /// starts, a plug-in may take as long as `patience` for an answer. Those at `off`
-/// begin switched off.
+/// begin switched off, and all of them with what is `held`.
 pub(crate) fn open(
     application: &Path,
     plugins: &[Plugin],
     setting: &Setting,
     pace: Pace,
-    off: &[usize],
+    (off, held): (&[usize], Held),
     patience: Duration,
     canceller: &ChainCanceller,
 ) -> Result<(Here, Keeper), HostError> {
@@ -124,6 +125,7 @@ pub(crate) fn open(
             longest,
             patience,
         },
+        held,
     )?;
     Ok((here, keeper))
 }
@@ -143,6 +145,12 @@ pub(crate) struct Ready {
 }
 
 impl Ready {
+    /// Gives the plug-ins what is held for them, before anybody looks after the
+    /// process.
+    pub(crate) fn hold(&mut self, held: &Held) -> Vec<Lost> {
+        hold(&mut self.chain, held)
+    }
+
     /// Switches a plug-in before anybody looks after the process.
     pub(crate) fn switch(&mut self, slot: usize, on: bool) {
         if let Some(slot) = self.snapshot.get_mut(slot) {
@@ -152,6 +160,42 @@ impl Ready {
         // one has the change.
         let _ = self.chain.inner.set_host_bypass(slot, !on);
     }
+}
+
+/// Gives the plug-ins of a process that has just been started what is held for
+/// them. They have it with the first sound they get.
+pub(crate) fn hold(chain: &mut Chain, held: &Held) -> Vec<Lost> {
+    let names = chain.names().to_vec().into_iter().enumerate();
+    let settings = names.map(|(slot, name)| {
+        let knobs = chain.knobs(slot)?.into_iter();
+        Ok((name, knobs.map(|knob| (knob.id, knob.title)).collect()))
+    });
+    let Ok(settings) = settings.collect::<Result<Vec<Settings>, HostError>>() else {
+        // One that fails now is found by whoever looks after it, and the next
+        // process gets everything.
+        held.begin_again();
+        return Vec::new();
+    };
+    let mut lost = held.begin(settings);
+    lost.extend(give(chain, held));
+    lost
+}
+
+pub(crate) fn give(chain: &mut Chain, held: &Held) -> Vec<Lost> {
+    held.give(|slot, id, _, at| {
+        // Behind, it would not even be asked.
+        let (Some(id), Ok(false)) = (id, chain.inner.is_behind()) else {
+            return Given::Later;
+        };
+        match chain.inner.set_parameter(slot, id, at) {
+            // One that is busy was asked and comes to it.
+            Ok(()) | Err(plughost::Error::Busy) => Given::Yes,
+            Err(error @ (plughost::Error::Operation { .. } | plughost::Error::Input { .. })) => {
+                Given::Never(crate::chain::whole(&error))
+            }
+            Err(_) => Given::Later,
+        }
+    })
 }
 
 /// Starts one in `place`, its room with its variables.

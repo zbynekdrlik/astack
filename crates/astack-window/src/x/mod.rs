@@ -16,7 +16,8 @@ use x11rb::connection::Connection as _;
 use x11rb::errors::{ConnectionError, ReplyError, ReplyOrIdError};
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt as _, MapState, StackMode, WindowClass,
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, MapState,
+    StackMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -38,6 +39,19 @@ pub(crate) fn to_the_back(window: Window) -> Result<(), WindowError> {
     let how = ConfigureWindowAux::new().stack_mode(StackMode::BELOW);
     let asked = display.to.configure_window(window, &how)?;
     asked.check().map_err(WindowError::from)
+}
+
+/// In the words of X's window managers.
+pub(crate) fn close(window: Window) -> Result<(), WindowError> {
+    let display = Display::open()?;
+    let window = display.found(window)?;
+    let word = |name| display.to.intern_atom(false, name);
+    let (protocols, close) = (word(b"WM_PROTOCOLS")?, word(b"WM_DELETE_WINDOW")?);
+    let (protocols, close) = (protocols.reply()?.atom, close.reply()?.atom);
+    let data = [close, x11rb::CURRENT_TIME, 0, 0, 0];
+    let event = ClientMessageEvent::new(32, window, protocols, data);
+    let sent = (display.to).send_event(false, window, EventMask::NO_EVENT, event)?;
+    sent.check().map_err(WindowError::from)
 }
 
 /// Nobody sits at this display.

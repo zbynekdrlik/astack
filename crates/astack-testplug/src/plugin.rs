@@ -41,7 +41,7 @@ use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 
 use crate::{
     CRASH, HANG, LEARNED, LEARNS, LONGER, OPENING, RESTLESS, SAID, SAYS, SILENT, SPOIL,
-    STATE_BYTES, Settings, stalled,
+    STATE_BYTES, Settings, TURNING, stalled,
 };
 
 const CLASS: TUID = uid(0x736D_6978, 0x6572_2074, 0x6573_7420, 0x706C_7567);
@@ -546,6 +546,7 @@ impl IEditControllerTrait for Effect {
     }
 
     unsafe fn setParamNormalized(&self, id: ParamID, value: ParamValue) -> tresult {
+        wait_while(TURNING);
         match id {
             GAIN => lock(&self.settings).gain = value,
             CUT => lock(&self.settings).cut = value,
