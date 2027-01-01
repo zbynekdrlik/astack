@@ -51,7 +51,9 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           $ErrorActionPreference = "Stop"
-          sc.exe config MMCSS start= disabled
+          # Disabled and stopped it is started again by who asks for it here, so
+          # it loses what it knows of sound.
+          Remove-Item -Recurse "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Pro Audio"
           sc.exe stop MMCSS
           $PSNativeCommandUseErrorActionPreference = $true
           cargo test --locked -p astack-host --test direct the_plug_ins_are_computed_before
