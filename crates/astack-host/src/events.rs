@@ -30,6 +30,26 @@ pub enum Event {
     LatencyChanged { frames: usize },
 }
 
+impl Event {
+    /// What a chain's status has of it.
+    pub(crate) fn note(&self, status: &mut Status) {
+        match *self {
+            Self::Started { process, latency } => {
+                (status.process, status.latency) = (Some(process), latency);
+            }
+            Self::Back { process } => status.process = Some(process),
+            // Its process stays.
+            Self::Failed {
+                how: Failure::TooSlow,
+                ..
+            } => status.resting = true,
+            Self::Failed { .. } => (status.process, status.resting) = (None, false),
+            Self::LatencyChanged { frames } => status.latency = frames,
+            Self::Missed { .. } => {}
+        }
+    }
+}
+
 /// Why a chain has to do without its plug-ins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {

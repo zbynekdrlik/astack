@@ -43,8 +43,7 @@ impl First {
                         let now = Instant::now();
                         let again_in = retries.failed(now);
                         next = now + again_in;
-                        // Full when nobody asks for the events.
-                        let _ = self.tells.tell.try_send(Event::Failed {
+                        self.tells.tell(Event::Failed {
                             how: Failure::NotStarted,
                             plugin: slot.and_then(|slot| self.name(slot)),
                             reason: error.to_string(),

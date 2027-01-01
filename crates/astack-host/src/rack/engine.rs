@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command as Program, Stdio};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,39 +61,33 @@ pub(crate) fn open(
     let counts = Arc::new(Counts::default());
     let (far, links) = Far::new(link, Arc::clone(&shared), Arc::clone(&counts));
     let (theirs, starts) = (Arc::clone(&shared), Arc::clone(&start));
-    let keeper = Keeper::with(
-        running.names,
-        shared,
-        start,
-        move |Tells { tell, status }| {
-            let mut watch = Watch {
-                command: command.to_vec(),
-                wanted,
-                rack: Some(rack),
-                links,
-                shared: theirs,
-                start: starts,
-                status,
-                news: News {
-                    tell,
-                    is_back: false,
-                    is_told: false,
-                    last: Status::default(),
-                },
-                retries: Retries::default(),
-                again: None,
-                before: Status::default(),
-                counts,
-                missed: Missed::default(),
-            };
-            // Who asks at once is told what there is.
-            while !watch.news.is_told && watch.rack.is_some() {
-                std::thread::sleep(LOOK);
-                watch.look();
-            }
-            move |orders| watch.run(&orders)
-        },
-    )?;
+    let keeper = Keeper::with(running.names, shared, start, move |tells| {
+        let mut watch = Watch {
+            command: command.to_vec(),
+            wanted,
+            rack: Some(rack),
+            links,
+            shared: theirs,
+            start: starts,
+            news: News {
+                tells,
+                is_back: false,
+                is_told: false,
+                last: Status::default(),
+            },
+            retries: Retries::default(),
+            again: None,
+            before: Status::default(),
+            counts,
+            missed: Missed::default(),
+        };
+        // Who asks at once is told what there is.
+        while !watch.news.is_told && watch.rack.is_some() {
+            std::thread::sleep(LOOK);
+            watch.look();
+        }
+        move |orders| watch.run(&orders)
+    })?;
     Ok((far, keeper))
 }
 
@@ -358,7 +352,7 @@ struct Missed {
 
 /// What a rack tells, on its way to whoever asks the [`Keeper`].
 struct News {
-    tell: SyncSender<Event>,
+    tells: Tells,
     /// This rack took the place of another one, and has not said yet that its
     /// plug-ins run.
     is_back: bool,
@@ -369,9 +363,10 @@ struct News {
 }
 
 impl News {
-    fn tell(&self, event: Event) {
-        // Full when nobody asks for the events; then nobody misses this one.
-        let _ = self.tell.try_send(event);
+    fn tell(&mut self, event: Event) {
+        // Until the rack says how it goes, which comes after the event.
+        event.note(&mut self.last);
+        self.tells.tell(event);
     }
 
     fn hear(&mut self, told: Tell) {
@@ -404,7 +399,6 @@ struct Watch {
     links: Links,
     shared: Arc<Shared>,
     start: Arc<Mutex<Start>>,
-    status: Arc<Mutex<Status>>,
     news: News,
     retries: Retries,
     again: Option<Instant>,
@@ -625,7 +619,7 @@ impl Watch {
             self.shared.latency.store(latency, Ordering::Release);
         }
         // What came, was missed and was heard is known here, not there.
-        *lock(&self.status) = Status {
+        *lock(&self.news.tells.status) = Status {
             latency: self.shared.latency.load(Ordering::Relaxed),
             quanta: self.counts.quanta.load(Ordering::Relaxed),
             missed,

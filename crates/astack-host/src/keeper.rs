@@ -126,6 +126,16 @@ pub(crate) struct Tells {
     pub(crate) status: Arc<Mutex<Status>>,
 }
 
+impl Tells {
+    /// The status has the process first: whoever hears of an event may ask for it
+    /// at once.
+    pub(crate) fn tell(&self, event: Event) {
+        event.note(&mut lock(&self.status));
+        // Full when nobody asks for the events; then nobody misses this one.
+        let _ = self.tell.try_send(event);
+    }
+}
+
 pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     // What these locks guard is replaced as a whole, so it is never half done.
     value.lock().unwrap_or_else(PoisonError::into_inner)
@@ -429,9 +439,8 @@ pub(crate) struct Watch {
     /// For the answers of a plug-in that starts, also from the beginning.
     patience: Duration,
     shared: Arc<Shared>,
-    status: Arc<Mutex<Status>>,
     start: Arc<Mutex<Start>>,
-    tell: SyncSender<Event>,
+    tells: Tells,
     retries: Retries,
     /// When the process is started again; `None` while it runs.
     again: Option<Instant>,
@@ -498,7 +507,7 @@ impl Watch {
         ready: Ready,
         shared: Arc<Shared>,
         start: Arc<Mutex<Start>>,
-        Tells { tell, status }: Tells,
+        tells: Tells,
         keeping: Keeping,
         retries: Retries,
     ) -> Self {
@@ -510,9 +519,8 @@ impl Watch {
             longest: keeping.longest,
             patience: keeping.patience,
             shared,
-            status,
             start,
-            tell,
+            tells,
             retries,
             again: None,
             opening: None,
@@ -554,8 +562,7 @@ impl Watch {
     }
 
     fn tell(&self, event: Event) {
-        // Full when nobody asks for the events; then nobody misses this one.
-        let _ = self.tell.try_send(event);
+        self.tells.tell(event);
     }
 
     fn obey(&mut self, order: Command) {
@@ -1002,7 +1009,7 @@ impl Watch {
                 self.measured.cpu = cpu;
             }
         }
-        *lock(&self.status) = Status {
+        *lock(&self.tells.status) = Status {
             process: self.again.is_none().then(|| self.chain.process_id()),
             resting: now < self.resume,
             latency: self.shared.latency.load(Ordering::Relaxed),
@@ -1046,6 +1053,57 @@ mod tests {
         let hung = plughost::Error::TimedOut { slot: Some(0) };
         assert_eq!(kind(&hung), Failure::Hung);
         assert_eq!(kind(&plughost::Error::Protocol), Failure::Unusable);
+    }
+
+    /// Who hears of an event and asks how it goes then is not told what was before.
+    #[test]
+    fn the_status_has_the_process_before_its_event_is_told() {
+        let (tell, events) = std::sync::mpsc::sync_channel(8);
+        let status = Arc::new(Mutex::new(Status::default()));
+        let tells = Tells {
+            tell,
+            status: Arc::clone(&status),
+        };
+        let failed = |how| Event::Failed {
+            how,
+            plugin: None,
+            reason: String::new(),
+            again_in: Duration::ZERO,
+        };
+        for (event, process) in [
+            (
+                Event::Started {
+                    process: 7,
+                    latency: 3,
+                },
+                Some(7),
+            ),
+            (failed(Failure::TooSlow), Some(7)),
+            (failed(Failure::Crashed), None),
+            (Event::Back { process: 8 }, Some(8)),
+            (Event::Missed { quanta: 1 }, Some(8)),
+        ] {
+            std::thread::scope(|scope| {
+                let held = lock(&status);
+                scope.spawn(|| tells.tell(event.clone()));
+                let soon = Duration::from_millis(50);
+                assert!(events.recv_timeout(soon).is_err(), "{event} comes first");
+                drop(held);
+                assert_eq!(events.recv().expect("it is told"), event);
+                assert_eq!(lock(&status).process, process, "{event}");
+                let rests = matches!(
+                    event,
+                    Event::Failed {
+                        how: Failure::TooSlow,
+                        ..
+                    }
+                );
+                assert_eq!(lock(&status).resting, rests, "{event}");
+            });
+        }
+        assert_eq!(lock(&status).latency, 3);
+        tells.tell(Event::LatencyChanged { frames: 5 });
+        assert_eq!(lock(&status).latency, 5);
     }
 
     #[test]

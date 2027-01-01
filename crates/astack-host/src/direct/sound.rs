@@ -344,7 +344,7 @@ mod tests {
     /// The sound's half with plug-ins that are made up: half as loud, and as late
     /// as they are told.
     struct Rig {
-        _path: tempfile::TempPath,
+        _path: memory::Made,
         chain: DirectChain,
         plugins: Memory,
         /// The frames so far, and the blocks.
