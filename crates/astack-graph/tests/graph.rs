@@ -679,7 +679,9 @@ fn a_device_and_a_way_refuse_what_they_cannot_have() {
     let (hand, sum) = (layout.input(), layout.bus());
     let gate = Gate::new(&GATE, RATE).expect("it can be");
     // An id can be kept in two places.
-    let [gate, same] = [layout.device(hand, gate, Key::None); 2];
+    let gate = layout.device(hand, gate, Key::None);
+    let gates: Vec<_> = std::iter::repeat_n(gate, 2).collect();
+    let (gate, same) = (gates[0], gates[1]);
     let send = layout.send(hand.at(Place::In), sum);
     let mut rig = rig(layout);
     let never = GateSettings {
@@ -698,6 +700,10 @@ fn a_device_and_a_way_refuse_what_they_cannot_have() {
         .set(same, &GATE, true)
         .give()
         .expect("fine");
+    // It is started anew by a jump as every other one.
+    rig.block(&[], BLOCK);
+    rig.time = 0;
+    rig.block(&[], BLOCK);
 }
 
 /// A chain beside the sound thread starts anew after a jump, too.
