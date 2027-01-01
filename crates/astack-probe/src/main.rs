@@ -5,6 +5,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod direct;
 mod learn;
 mod live;
 mod same;
@@ -50,6 +51,9 @@ enum Command {
     /// Runs chains in real time, each in a process of its own, and prints every
     /// ten seconds whether they keep up
     Live(live::LiveArgs),
+    /// Runs chains that give each block back within its own time, and prints how
+    /// long they take
+    Direct(direct::DirectArgs),
     /// Has a plug-in learn from a stereo WAV file by its own switch, and prints
     /// when it was done and which of its settings are others since
     Learn(learn::LearnArgs),
@@ -187,6 +191,7 @@ fn run(command: &Command) -> Result<(), Box<dyn Error>> {
             );
         }
         Command::Live(args) => live::run(args)?,
+        Command::Direct(args) => direct::run(args)?,
         Command::Learn(args) => learn::run(args)?,
         Command::Window(args) => window::run(args)?,
     }

@@ -8,6 +8,7 @@
 
 use std::fs::File;
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use memmap2::{MmapOptions, MmapRaw};
@@ -45,7 +46,17 @@ const SOUND: usize = 8;
 const SETTLED: u64 = 1 << 8;
 
 /// The words of the smallest page of memory.
-const PAGE: usize = 4096 / 8;
+pub(crate) const PAGE: usize = 4096 / 8;
+
+/// Where files are only ever in the memory, where there is such a place.
+pub(crate) fn memory_folder() -> PathBuf {
+    let folder = PathBuf::from("/dev/shm");
+    if folder.is_dir() {
+        folder
+    } else {
+        std::env::temp_dir()
+    }
+}
 
 pub(crate) struct Ring {
     file: MmapRaw,

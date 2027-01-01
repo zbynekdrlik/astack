@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use plughost::file::{FileError, WavFormat, WavOptions, render_wav};
 use plughost::{
-    BundleScan, ChainSlot, HostIdentity, Layout, ParameterEvent, PluginState, ProcessMode,
-    ScanOutcome, Scanner, SpawnOptions, StatePurpose, Timeouts,
+    AudioBusConfig, AudioBusInfo, AudioBusRole, AudioDirection, AudioInputRoute, AudioSource,
+    BundleScan, ChainSlot, ChannelAdaptation, HostIdentity, Layout, ParameterEvent, PluginState,
+    ProcessMode, ScanOutcome, Scanner, SpawnOptions, StatePurpose, Timeouts,
 };
 
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,10 @@ pub enum HostError {
     Thread(String),
     #[error("the rack of the plug-ins: {0}")]
     Rack(String),
+    #[error("the door to the plug-ins: {0}")]
+    Door(String),
+    #[error("{name} has no second input")]
+    NoKey { name: String },
     #[error("the plug-ins do not run just now")]
     Down,
     #[error("{name} opened no window that this program knows of")]
@@ -109,6 +114,10 @@ pub enum HostError {
 impl HostError {
     pub(crate) fn thread(error: impl std::fmt::Display) -> Self {
         Self::Thread(error.to_string())
+    }
+
+    pub(crate) fn door(problem: impl std::fmt::Display) -> Self {
+        Self::Door(problem.to_string())
     }
 
     pub(crate) fn rack(problem: impl std::fmt::Display) -> Self {
@@ -168,6 +177,29 @@ fn nothing_found(scan: &BundleScan) -> HostError {
     }
 }
 
+/// The way of the second input of the whole chain to the one of the plug-in at
+/// `slot`, called `name`.
+fn key_route(
+    chain: &mut plughost::Chain,
+    slot: usize,
+    name: Option<&String>,
+) -> Result<AudioInputRoute, HostError> {
+    let no_key = |name: &String| HostError::NoKey { name: name.clone() };
+    let name = name.ok_or_else(|| no_key(&format!("the plug-in at {slot}")))?;
+    let buses = chain.audio_buses(slot)?;
+    let is_key = |bus: &&AudioBusInfo| {
+        bus.direction == AudioDirection::Input && bus.role == AudioBusRole::Auxiliary
+    };
+    let bus = buses.iter().find(is_key).ok_or_else(|| no_key(name))?;
+    let (layout, adaptation) = if bus.channels == 1 {
+        (Layout::Mono, ChannelAdaptation::StereoToMono)
+    } else {
+        (Layout::Stereo, ChannelAdaptation::Exact)
+    };
+    let bus = AudioBusConfig::new(bus.id, layout, true);
+    Ok(AudioInputRoute::new(bus, AudioSource::External { bus: 1 }).with_adaptation(adaptation))
+}
+
 /// Plug-ins in a row, the first one's output feeding the next one.
 pub struct Chain {
     pub(crate) inner: plughost::Chain,
@@ -202,15 +234,16 @@ impl Chain {
     ) -> Result<Self, HostError> {
         let mut options = SpawnOptions::new(HostIdentity::default(), Timeouts::default());
         options.environment = variables;
-        Self::spawn(application, plugins, sound, &options)
+        Self::spawn(application, plugins, sound, None, &options)
     }
 
     /// [`open_with`](Self::open_with), with the `options` of the start, and where
-    /// the plug-ins' process runs.
+    /// the plug-ins' process runs. The plug-in at `key` gets a second input.
     pub(crate) fn start(
         application: &Path,
         plugins: &[Plugin],
         sound: Sound,
+        key: Option<usize>,
         mut options: SpawnOptions,
         room: &Room,
         variables: &[(OsString, OsString)],
@@ -220,13 +253,14 @@ impl Chain {
             let told = (room::VARIABLE.into(), room.to_variable().into());
             options.environment.push(told);
         }
-        Self::spawn(application, plugins, sound, &options)
+        Self::spawn(application, plugins, sound, key, &options)
     }
 
     fn spawn(
         application: &Path,
         plugins: &[Plugin],
         sound: Sound,
+        key: Option<usize>,
         options: &SpawnOptions,
     ) -> Result<Self, HostError> {
         let scanner = Scanner::without_cache(application);
@@ -257,6 +291,11 @@ impl Chain {
         let outputs = vec![Layout::Stereo; slots.len()];
         let mut config =
             inner.main_bus_config(f64::from(sound.rate), sound.block, Layout::Stereo, &outputs)?;
+        if let Some(slot) = key {
+            let route = key_route(&mut inner, slot, names.get(slot))?;
+            config.inputs.push(Layout::Stereo);
+            config.slots[slot].inputs.push(route);
+        }
         if sound.live {
             config.mode = ProcessMode::Realtime;
         }

@@ -12,7 +12,7 @@ use plughost::ChainCanceller;
 use crate::chain::{HostError, Plugin};
 use crate::cover::Cover;
 use crate::gain::Gain;
-use crate::gather::{Gather, Quantum, Single, is_sound, to_single};
+use crate::gather::{Gather, Quantum, Single, halves, halves_mut, is_sound, to_single};
 use crate::here::{self, Pace};
 use crate::keeper::{ANSWERS, Keeper};
 use crate::rack;
@@ -201,7 +201,9 @@ impl Player {
         if self.wanted && !there {
             self.shared.dry.fetch_add(1, Ordering::Relaxed);
         }
-        let plugins = there.then_some(&self.played);
+        let [left, right] = &self.played;
+        let plugins = there.then_some([&left[..], &right[..]]);
+        let (coming, heard) = (halves(coming), halves_mut(heard));
         let energy = (self.cover).play(coming, plugins, self.wanted, self.latency, heard);
         let gain = self.gain.add(energy, frames, self.rate);
         let gain = gain.unwrap_or(f64::NAN).to_bits();

@@ -8,7 +8,7 @@ use plughost::{BlockContext, Events};
 
 use crate::chain::{Chain, HostError, Plugin, Sound, whole};
 use crate::cover::Cover;
-use crate::gather::{Gather, Quantum, Single, is_sound, to_single};
+use crate::gather::{Gather, Quantum, Single, halves, halves_mut, is_sound, to_single};
 use crate::live::{AHEAD, added};
 
 /// The same chain as a [`LiveChain`](crate::LiveChain), but every quantum waits
@@ -127,9 +127,11 @@ impl Steps {
         let Some(mut played) = self.ahead.pop_front() else {
             return;
         };
-        let there = self.failed.is_none().then_some(&played);
-        self.cover.play(coming, there, true, self.latency, heard);
-        if there.is_some() {
+        let there = self.failed.is_none();
+        let plugins = there.then_some([&played[0][..], &played[1][..]]);
+        let (coming, heard) = (halves(coming), halves_mut(heard));
+        (self.cover).play(coming, plugins, true, self.latency, heard);
+        if there {
             let [left, right] = &mut played;
             let result = self.chain.inner.process_audio_f32(
                 &BlockContext::new(self.coming[0].len()),

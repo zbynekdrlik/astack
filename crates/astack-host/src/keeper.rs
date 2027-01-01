@@ -11,6 +11,7 @@ use plughost::{ChainCanceller, ChainSlot, RealtimeStatus};
 
 use crate::SavedState;
 use crate::chain::{Chain, HostError, Knob, whole};
+use crate::direct::{self, Keeps};
 use crate::events::{Event, Failure, Status};
 use crate::retries::Retries;
 use crate::way::Shared;
@@ -119,6 +120,7 @@ impl Keeper {
                 overruns: Retries::default(),
                 overflows: 0,
                 resume: Instant::now(),
+                pulse: direct::Pulse::default(),
                 looked: Instant::now(),
                 stuck: Duration::ZERO,
                 done: 0,
@@ -175,8 +177,10 @@ impl Keeper {
     /// again is heard at once.
     ///
     /// The change is heard from the moment `at` of the stream on, 0 for at once.
+    /// A chain within the block ([`DirectChain`](crate::DirectChain)) knows of no
+    /// stream: there it is at once in any case.
     pub fn set_on(&self, on: bool, at: u64) {
-        self.shared.on.set(on, at);
+        self.shared.choose(on, at);
     }
 
     /// Whether the plug-ins are switched on.
@@ -348,6 +352,8 @@ struct Watch {
     /// Until then they are left out: heard for a moment only, dropped and heard
     /// again, they do more harm than good.
     resume: Instant,
+    /// Of a chain within the block.
+    pulse: direct::Pulse,
     /// When the process was looked at last.
     looked: Instant,
     /// How long it has had work without finishing any.
@@ -492,7 +498,7 @@ impl Watch {
     }
 
     fn check(&mut self, now: Instant, passed: Duration) {
-        let Some(status) = self.chain.inner.realtime_status() else {
+        let Some(status) = self.status() else {
             return;
         };
         // plughost's `stalled` also counts the time before the sound came, or
@@ -551,7 +557,7 @@ impl Watch {
 
     /// Lets the plug-ins start from the beginning, in the same process.
     fn resynchronise(&mut self, announced: bool) {
-        self.shared.unsettled.store(true, Ordering::Release);
+        self.shared.unsettle(true);
         match self.chain.inner.resync_realtime() {
             Ok(latency) => {
                 self.overruns.started(Instant::now());
@@ -575,7 +581,10 @@ impl Watch {
             return self.fail(Failure::Unusable, None, reason);
         }
         let before = self.shared.latency.swap(latency, Ordering::Release);
-        self.shared.unsettled.store(false, Ordering::Release);
+        if let Some(memory) = &self.shared.far {
+            (memory.keeps(Keeps::Latency)).store(latency as u64, Ordering::Relaxed);
+        }
+        self.shared.unsettle(false);
         if announced || latency != before {
             self.tell(Event::LatencyChanged { frames: latency });
         }
@@ -583,7 +592,7 @@ impl Watch {
 
     /// The chain does without its process until it is started again.
     fn fail(&mut self, how: Failure, plugin: Option<String>, reason: String) {
-        self.shared.unsettled.store(true, Ordering::Release);
+        self.shared.unsettle(true);
         self.chain.inner.canceller().cancel();
         let now = Instant::now();
         let again_in = self.retries.failed(now);
@@ -619,7 +628,7 @@ impl Watch {
                 self.tell(Event::Back {
                     process: self.chain.process_id(),
                 });
-                if let Some(status) = self.chain.inner.realtime_status() {
+                if let Some(status) = self.status() {
                     // Sound of the old process may have come in until now.
                     self.unusable = unusable(&status);
                     self.overflows = status.overflows;
@@ -643,6 +652,13 @@ impl Watch {
     }
 
     fn refusal(&self, status: &RealtimeStatus) -> (Option<String>, String) {
+        if let Some(memory) = &self.shared.far {
+            let by = direct::refused_by(memory);
+            return (
+                self.plugin(by),
+                "no sound that can be used came of it".into(),
+            );
+        }
         match status.last_failure {
             Some(failure) if status.resync => (
                 self.plugin(failure.slot),
@@ -652,12 +668,23 @@ impl Watch {
         }
     }
 
+    /// How it goes, as plughost tells it. Of sound that does not go through
+    /// plughost it knows nothing, so that is put in here.
+    fn status(&self) -> Option<RealtimeStatus> {
+        let mut status = self.chain.inner.realtime_status()?;
+        if let Some(memory) = &self.shared.far {
+            direct::tell(memory, &mut status);
+        }
+        Some(status)
+    }
+
     fn plugin(&self, slot: Option<usize>) -> Option<String> {
         self.chain.names().get(slot?).cloned()
     }
 
     fn report(&mut self, now: Instant) {
-        let Some(status) = self.chain.inner.realtime_status() else {
+        self.shared.listen(&mut self.pulse, now);
+        let Some(status) = self.status() else {
             return;
         };
         let missed = status.missed + status.overflows;

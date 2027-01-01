@@ -2,6 +2,21 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.18.0
+
+No sound changes. New in `astack-host` is a chain that adds no delay, for a hall's mixer (#33).
+
+- `DirectChain` gives a block back within its own time: `hand` gives it to the plug-ins and does not wait, `take` waits for it up to a moment that the application says. Nothing is late but by the plug-ins' own delay. Several chains are handed their blocks first and taken then with the same moment, so they compute beside each other.
+- `Door::open` starts the plug-ins in the program that looks after them, and gives a `Door` (text by `serde`) and a `Keeper`. `DirectChain::enter` takes the door in the program with the sound, which so starts no process, as one with an ASIO driver must not. Both may be one program.
+- `Direct::key`: a plug-in can have a second input beside the sound, for example what comes out of the loudspeakers.
+- `DirectChain::stand_in_at`: how loud the dry sound is where the plug-ins are missing. Switched off by `Keeper::set_on` it is heard as it is.
+- Plug-ins that are late again within a second are left out for a while, which doubles up to a second, so that the sound does not go back and forth. A single block that is late costs that one.
+- Settings are read and turned while it plays as with every chain, by the `Keeper`. `Keeper::set_on` works at once here, whatever moment it is told.
+- `astack-probe direct` measures chains with the plug-ins given: how long the way there and back takes, and how many blocks were missed, also beside busy threads (`--busy`) and with processors of its own for each chain (`--processors 8,9 --processors 10,11`). Seven chains with the test plug-in took 41 us of a block's 1333 for half of all blocks.
+- `astack-testplug`: a second input when `ASTACK_TESTPLUG_KEY` is in its environment. `install` finds the plug-in also when the crate is taken by a tag, where cargo gives the library another name (#38); with 0.17.0 it did not.
+
+What to do: nothing for who has a `LiveChain`, whose sound is the same to the bit.
+
 ## 0.17.0
 
 No sound changes. The hosting of plug-ins and their windows come here from smixer 0.30.2, as they are there (#33). The next version adds a chain that is done within the block it got, for the hall's mixer.

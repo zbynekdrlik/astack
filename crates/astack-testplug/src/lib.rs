@@ -48,6 +48,10 @@ pub const LEARNED: (f64, f64) = (0.5, 1.0);
 /// window on Windows, 200 pixels wide: a slider for the gain.
 pub const WINDOW: &str = "ASTACK_TESTPLUG_WINDOW";
 
+/// With this variable in its environment, whatever it says, the plug-in has a
+/// second input beside the main one, and takes what comes there out of the sound.
+pub const KEY: &str = "ASTACK_TESTPLUG_KEY";
+
 /// The variable with the file in which the plug-in notes the number of its
 /// process whenever it says its settings.
 pub const SAID: &str = "ASTACK_TESTPLUG_SAID";
@@ -126,6 +130,45 @@ impl Settings {
     }
 }
 
+/// What the plug-in and the program that installs it have in common, when they
+/// are of one build.
+const BUILD: &str = env!("ASTACK_TESTPLUG_BUILD");
+
+/// The library of this build. Cargo writes a hash into its name when this crate
+/// comes from git, and folders may have those of other builds besides.
+fn library() -> io::Result<PathBuf> {
+    let program = std::env::current_exe()?;
+    // The programs of tests are where the libraries are, those of examples are
+    // beside that folder.
+    let folders = [
+        program.with_file_name(""),
+        program.with_file_name("..").join("deps"),
+    ];
+    let prefix = format!("{}astack_testplug", std::env::consts::DLL_PREFIX);
+    let is_named = |path: &Path| {
+        let name = path.file_name().and_then(|name| name.to_str());
+        let rest = name.and_then(|name| name.strip_prefix(&prefix));
+        let hash = rest.and_then(|rest| rest.strip_suffix(std::env::consts::DLL_SUFFIX));
+        hash.is_some_and(|hash| hash.is_empty() || hash.starts_with('-'))
+    };
+    let entries = folders.iter().filter_map(|folder| folder.read_dir().ok());
+    let mut named: Vec<PathBuf> = (entries.flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| is_named(path))
+        .collect();
+    named.sort_by_cached_key(|path| path.metadata().and_then(|file| file.modified()).ok());
+    let is_own = |path: &PathBuf| {
+        let bytes = std::fs::read(path).unwrap_or_default();
+        let mut places = bytes.windows(BUILD.len());
+        places.any(|place| place == BUILD.as_bytes())
+    };
+    named.into_iter().rev().find(is_own).ok_or_else(|| {
+        let folders = folders.map(|folder| folder.display().to_string());
+        let error = format!("no {prefix} of this build in {}", folders.join(" or "));
+        io::Error::new(io::ErrorKind::NotFound, error)
+    })
+}
+
 /// Puts the plug-in into `folder` as a host expects it and returns its path.
 ///
 /// # Errors
@@ -134,18 +177,7 @@ impl Settings {
 /// cargo does for the tests of a crate that depends on this one, and when
 /// `folder` has it already: writing over a library takes down whoever runs it.
 pub fn install(folder: &Path) -> io::Result<PathBuf> {
-    let program = std::env::current_exe()?;
-    let library = format!(
-        "{}astack_testplug{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    );
-    // The programs of tests are where the libraries are, those of examples are
-    // beside that folder.
-    let deps = program.with_file_name("..").join("deps").join(&library);
-    let library = Some(program.with_file_name(library))
-        .filter(|library| library.exists())
-        .unwrap_or(deps);
+    let library = library()?;
     let bundle = folder.join("astack-testplug.vst3");
     // One file on Windows, a folder with the library in it on Linux.
     let place = if cfg!(windows) {

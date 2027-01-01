@@ -19,7 +19,7 @@ use vst3::Steinberg::PClassInfo_::ClassCardinality_::kManyInstances;
 use vst3::Steinberg::PFactoryInfo_::FactoryFlags_::kUnicode;
 use vst3::Steinberg::Vst::BusDirections_::kInput;
 use vst3::Steinberg::Vst::BusInfo_::BusFlags_::kDefaultActive;
-use vst3::Steinberg::Vst::BusTypes_::kMain;
+use vst3::Steinberg::Vst::BusTypes_::{kAux, kMain};
 use vst3::Steinberg::Vst::MediaTypes_::kAudio;
 use vst3::Steinberg::Vst::ParameterInfo_::ParameterFlags_::kCanAutomate;
 use vst3::Steinberg::Vst::RestartFlags_::kLatencyChanged;
@@ -89,6 +89,12 @@ fn copy_wide(text: &str, out: &mut [TChar]) {
 
 pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How many buses it has for sound.
+fn buses(direction: i32) -> i32 {
+    let has_key = direction == int(kInput) && std::env::var_os(crate::KEY).is_some();
+    1 + i32::from(has_key)
 }
 
 /// Whether the plug-in has a window.
@@ -249,8 +255,12 @@ impl IComponentTrait for Effect {
         kResultOk
     }
 
-    unsafe fn getBusCount(&self, media: i32, _direction: i32) -> int32 {
-        i32::from(media == int(kAudio))
+    unsafe fn getBusCount(&self, media: i32, direction: i32) -> int32 {
+        if media == int(kAudio) {
+            buses(direction)
+        } else {
+            0
+        }
     }
 
     unsafe fn getBusInfo(
@@ -260,7 +270,7 @@ impl IComponentTrait for Effect {
         index: int32,
         bus: *mut BusInfo,
     ) -> tresult {
-        if media != int(kAudio) || index != 0 {
+        if media != int(kAudio) || !(0..buses(direction)).contains(&index) {
             return kInvalidArgument;
         }
         // SAFETY: the host passes a bus to fill, or null.
@@ -270,14 +280,14 @@ impl IComponentTrait for Effect {
         bus.mediaType = media;
         bus.direction = direction;
         bus.channelCount = 2;
-        let name = if direction == int(kInput) {
-            "Input"
-        } else {
-            "Output"
+        let (name, kind, flags) = match (index, direction == int(kInput)) {
+            (0, true) => ("Input", kMain, kDefaultActive),
+            (0, false) => ("Output", kMain, kDefaultActive),
+            _ => ("Key", kAux, 0),
         };
         copy_wide(name, &mut bus.name);
-        bus.busType = int(kMain);
-        bus.flags = int(kDefaultActive).unsigned_abs();
+        bus.busType = int(kind);
+        bus.flags = int(flags).unsigned_abs();
         kResultOk
     }
 
@@ -336,11 +346,16 @@ impl IAudioProcessorTrait for Effect {
         outputs: *mut SpeakerArrangement,
         output_count: int32,
     ) -> tresult {
-        if input_count != 1 || output_count != 1 {
+        if input_count != buses(int(kInput)) || output_count != 1 {
             return kResultFalse;
         }
-        // SAFETY: one arrangement each, as the host just said.
-        if unsafe { *inputs == kStereo && *outputs == kStereo } {
+        // SAFETY: so many arrangements each, as the host just said. One that is not
+        // used has no speakers.
+        let is_one = |place| unsafe { [kStereo, 0].contains(&*inputs.add(place)) };
+        // SAFETY: as above.
+        if unsafe { *inputs == kStereo && *outputs == kStereo }
+            && (1..buses(int(kInput)).unsigned_abs() as usize).all(is_one)
+        {
             kResultOk
         } else {
             kResultFalse
@@ -349,11 +364,11 @@ impl IAudioProcessorTrait for Effect {
 
     unsafe fn getBusArrangement(
         &self,
-        _direction: i32,
+        direction: i32,
         index: int32,
         arrangement: *mut SpeakerArrangement,
     ) -> tresult {
-        if index != 0 {
+        if !(0..buses(direction)).contains(&index) {
             return kInvalidArgument;
         }
         // SAFETY: the host passes an arrangement to fill.
@@ -391,7 +406,7 @@ impl IAudioProcessorTrait for Effect {
         let Ok(frames @ 1..) = usize::try_from(data.numSamples) else {
             return kResultOk;
         };
-        if data.numInputs != 1 || data.numOutputs != 1 {
+        if data.numInputs != buses(int(kInput)) || data.numOutputs != 1 {
             return kInvalidArgument;
         }
         // SAFETY: one bus each way, as the host just said.
@@ -399,6 +414,9 @@ impl IAudioProcessorTrait for Effect {
         if input.numChannels != 2 || output.numChannels != 2 {
             return kInvalidArgument;
         }
+        // SAFETY: so many buses, as the host just said.
+        let key = (data.numInputs == 2).then(|| unsafe { &*data.inputs.add(1) });
+        let key = key.filter(|key| key.numChannels == 2);
         let settings = *lock(&self.settings);
         for (channel, line) in lock(&self.lines).iter_mut().enumerate() {
             // SAFETY: two channels a bus, checked above, of `frames` samples of
@@ -409,12 +427,15 @@ impl IAudioProcessorTrait for Effect {
                     *output.__field0.channelBuffers32.add(channel),
                 )
             };
+            // SAFETY: as above.
+            let key = key.map(|key| unsafe { *key.__field0.channelBuffers32.add(channel) });
             for frame in 0..frames {
                 // SAFETY: as above. The two may be the same memory, so a sample
                 // is read before the one in its place is written, and no slices
                 // are made of them.
                 unsafe {
                     let sample = from.add(frame).read();
+                    let sample = sample - key.map_or(0.0, |key| key.add(frame).read());
                     if channel == 0 {
                         self.learn(sample);
                     }
@@ -660,3 +681,7 @@ extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
         .to_com_ptr::<IPluginFactory>()
         .map_or(std::ptr::null_mut(), ComPtr::into_raw)
 }
+
+/// By this [`install`](crate::install) knows the library of its own build.
+#[unsafe(no_mangle)]
+static ASTACK_TESTPLUG_BUILD: &str = crate::BUILD;
