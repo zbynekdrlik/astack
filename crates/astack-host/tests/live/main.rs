@@ -71,6 +71,7 @@ in_both_homes! {
     the_settings_saved_last_come_back,
     a_plug_in_that_plays_says_its_settings_and_is_turned,
     what_the_program_sets_holds_after_a_crash_too,
+    plug_ins_that_are_behind_for_a_moment_are_not_ended,
     one_plug_in_is_switched_off_and_stays_so_after_a_crash,
     a_new_delay_is_told_when_it_is_heard,
     a_plug_in_that_keeps_announcing_its_delay_is_heard_all_the_same,
@@ -1061,6 +1062,36 @@ fn what_the_program_sets_holds_after_a_crash_too(home: &Home) {
     run.fail(CRASH, 2);
     run.until_back(2);
     assert_eq!(knob(&run, "Gain").at, QUARTER.gain);
+}
+
+/// It still owes an answer that came too late, and comes to it in a moment.
+fn plug_ins_that_are_behind_for_a_moment_are_not_ended(home: &Home) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let turning = folder.path().join("turning");
+    let setting = Setting {
+        variables: vec![(astack_testplug::TURNING.into(), (&turning).into())],
+        ..setting(home)
+    };
+    let mut run = Run::open_as(&setting, &[QUARTER]);
+    run.until_plugins();
+    let process = run.keeper().status().process;
+    std::fs::write(&turning, "").expect("it is a file");
+    let gain = QUARTER.gain;
+    run.keeper().set(0, "Gain", gain).expect("it has it");
+    std::thread::sleep(Duration::from_millis(10_500));
+    let free = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        std::fs::remove_file(&turning).expect("it was there");
+    });
+    run.send(Some(stall(300)));
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        run.send(None);
+    }
+    free.join().expect("it is free");
+    run.until_plugins();
+    assert_eq!(run.keeper().status().process, process);
+    assert!(run.failures().is_empty(), "{:?}", run.events);
 }
 
 fn a_new_delay_is_told_when_it_is_heard(home: &Home) {

@@ -13,6 +13,7 @@ use crate::chain::{HostError, Plugin};
 use crate::cover::Cover;
 use crate::gain::Gain;
 use crate::gather::{Gather, Quantum, Single, halves, halves_mut, is_sound, to_single};
+use crate::held::Held;
 use crate::here::{self, Pace};
 use crate::keeper::{ANSWERS, Keeper};
 use crate::rack;
@@ -116,8 +117,15 @@ impl LiveChain {
         let (way, keeper) = match home {
             Home::Here => {
                 let (pace, nobody) = (Pace::Live, ChainCanceller::new());
-                let (way, keeper) =
-                    here::open(application, plugins, setting, pace, &[], ANSWERS, &nobody)?;
+                let (way, keeper) = here::open(
+                    application,
+                    plugins,
+                    setting,
+                    pace,
+                    (&[], Held::default()),
+                    ANSWERS,
+                    &nobody,
+                )?;
                 (Way::Here(Box::new(way)), keeper)
             }
             Home::Rack(command) => {

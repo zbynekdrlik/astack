@@ -3,10 +3,12 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use serde::{Deserialize, Serialize};
+
 use crate::HostError;
 
 /// Which setting of a plug-in is meant.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Which {
     /// By its name, as [`Knob::title`](crate::Knob::title) has it.
     Title(String),
@@ -180,10 +182,31 @@ impl Held {
         self.lock().count
     }
 
-    /// Somebody turned this setting after the first `count` were set.
-    pub(crate) fn forget(&self, slot: usize, id: u64, count: u64) {
+    /// Somebody wanted to turn this setting after the first `count` were set. Done,
+    /// that is the newer will. What is held for it all the same is given again, as
+    /// the plug-in may have been turned after it got that.
+    pub(crate) fn turned(&self, slot: usize, id: u64, count: u64, is_done: bool) {
         let is_it = |value: &Value| value.slot == slot && value.id == Some(id);
-        (self.lock().values).retain(|value| !is_it(value) || value.nth > count);
+        let mut all = self.lock();
+        (all.values).retain(|value| !is_it(value) || !is_done || value.nth > count);
+        for value in all.values.iter_mut().filter(|value| is_it(value)) {
+            value.is_given = false;
+        }
+    }
+
+    /// What is held, for a process that is started elsewhere.
+    pub(crate) fn values(&self) -> Vec<(usize, Which, f64)> {
+        let all = self.lock();
+        let values = all.values.iter();
+        values
+            .map(|value| (value.slot, value.which.clone(), value.at))
+            .collect()
+    }
+
+    /// A process elsewhere told that it does not take `setting`.
+    pub(crate) fn refused(&self, slot: usize, setting: &str) {
+        let is_it = |value: &Value| value.slot == slot && value.which.to_string() == setting;
+        self.lock().values.retain(|value| !is_it(value));
     }
 
     /// Whether the plug-ins that run lack a value.
@@ -191,18 +214,26 @@ impl Held {
         self.next().is_some()
     }
 
-    fn next(&self) -> Option<(usize, u64, f64, u64)> {
+    fn next(&self) -> Option<(usize, u64, Which, f64, u64)> {
         let all = self.lock();
         let mut new = all.values.iter().filter(|value| !value.is_given);
-        new.find_map(|value| Some((value.slot, value.id?, value.at, value.nth)))
+        new.find_map(|value| {
+            Some((
+                value.slot,
+                value.id?,
+                value.which.clone(),
+                value.at,
+                value.nth,
+            ))
+        })
     }
 
     /// Hands on by `give` what the plug-ins lack, in the order in which it was
     /// set. Nobody who sets something waits for that.
-    pub(crate) fn give(&self, mut give: impl FnMut(usize, u64, f64) -> Given) -> Vec<Lost> {
+    pub(crate) fn give(&self, mut give: impl FnMut(usize, u64, &Which, f64) -> Given) -> Vec<Lost> {
         let mut lost = Vec::new();
-        while let Some((slot, id, at, nth)) = self.next() {
-            let given = give(slot, id, at);
+        while let Some((slot, id, which, at, nth)) = self.next() {
+            let given = give(slot, id, &which, at);
             if matches!(given, Given::Later) {
                 break;
             }
@@ -213,7 +244,7 @@ impl Held {
             };
             all.values[place].is_given = true;
             if let Given::Never(reason) = given {
-                let which = all.values.remove(place).which;
+                all.values.remove(place);
                 lost.push(Lost {
                     slot,
                     which,
@@ -246,7 +277,7 @@ mod tests {
     /// What is given now, when the plug-in takes everything.
     fn given(held: &Held) -> Vec<(u64, f64)> {
         let mut given = Vec::new();
-        let lost = held.give(|slot, id, at| {
+        let lost = held.give(|slot, id, _, at| {
             assert_eq!(slot, 0);
             given.push((id, at));
             Given::Yes
@@ -317,11 +348,33 @@ mod tests {
         held.set(0, "Muted".into(), 1.0).unwrap();
         let count = held.count();
         held.set(0, "Muted".into(), 0.5).unwrap();
-        // The turn of this one came before the value.
-        held.forget(0, 11, count);
-        held.forget(0, 10, count);
-        held.forget(1, 11, held.count());
+        held.turned(0, 10, count, true);
         assert_eq!(given(&held), [(11, 0.5)]);
+        held.turned(1, 11, held.count(), true);
+        assert!(!held.has_more());
+        // The turn of this one was wanted before the value, and came after it.
+        held.turned(0, 11, count, true);
+        assert_eq!(given(&held), [(11, 0.5)]);
+        // One that nobody knows the end of.
+        held.turned(0, 11, held.count(), false);
+        assert_eq!(given(&held), [(11, 0.5)]);
+        held.turned(0, 11, held.count(), true);
+        assert_eq!(held.values(), []);
+    }
+
+    #[test]
+    fn what_is_refused_elsewhere_is_not_held() {
+        let held = known();
+        held.set(0, "Gain".into(), 0.25).unwrap();
+        held.set(0, 11.into(), 1.0).unwrap();
+        held.refused(1, "Gain");
+        held.refused(0, "Muted");
+        assert_eq!(
+            held.values(),
+            [(0, "Gain".into(), 0.25), (0, 11.into(), 1.0)]
+        );
+        held.refused(0, "number 11");
+        assert_eq!(held.values(), [(0, "Gain".into(), 0.25)]);
     }
 
     #[test]
@@ -330,12 +383,12 @@ mod tests {
         held.set(0, "Gain".into(), 0.25).unwrap();
         held.set(0, "Muted".into(), 1.0).unwrap();
         let mut asked = 0;
-        let lost = held.give(|_, _, _| {
+        let lost = held.give(|_, _, _, _| {
             asked += 1;
             Given::Later
         });
         assert_eq!((lost, asked), (vec![], 1));
-        let lost = held.give(|_, id, _| {
+        let lost = held.give(|_, id, _, _| {
             // Somebody sets the other one meanwhile.
             if id == 10 {
                 held.set(0, "Muted".into(), 0.5).unwrap();
@@ -358,7 +411,7 @@ mod tests {
         let held = known();
         held.set(0, "Gain".into(), 0.25).unwrap();
         let mut given = Vec::new();
-        held.give(|_, _, at| {
+        held.give(|_, _, _, at| {
             given.push(at);
             if at < 0.5 {
                 held.set(0, "Gain".into(), 0.5).unwrap();

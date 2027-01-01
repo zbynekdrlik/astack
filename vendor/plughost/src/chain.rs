@@ -1165,8 +1165,17 @@ impl Chain {
     ///
     /// Fails with a [helper failure](crate::Chain#helper-failures).
     pub fn is_behind(&mut self) -> Result<bool, Error> {
-        let caught_up = self.helper.caught_up(Duration::from_millis(1));
-        Ok(!self.noted(caught_up)?)
+        Ok(!self.catches_up(Duration::from_millis(1))?)
+    }
+
+    /// Whether the helper owes no such answer any more within `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a [helper failure](crate::Chain#helper-failures).
+    pub fn catches_up(&mut self, timeout: Duration) -> Result<bool, Error> {
+        let caught_up = self.helper.caught_up(timeout);
+        self.noted(caught_up)
     }
 
     /// Whether the helper's main thread answers within `timeout`. One that is behind is not asked.

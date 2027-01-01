@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chain::{HostError, Knob, Plugin};
 use crate::events::{Event, Status};
-use crate::held::Settings;
+use crate::held::{Settings, Which};
 use crate::state::SavedState;
 
 /// The variable by which a process knows that it is to be a rack. It says where
@@ -35,7 +35,7 @@ pub(crate) enum Ask {
     Words(usize, u64, f64),
     Turn(usize, u64, f64),
     Switch(usize, bool),
-    Set(usize, u64, f64),
+    Set(usize, Which, f64),
 }
 
 /// The chain it is to have.
@@ -46,6 +46,8 @@ pub(crate) struct Open {
     pub(crate) plugins: Vec<Plugin>,
     /// Those that are switched off.
     pub(crate) off: Vec<usize>,
+    /// What the program holds ([`Keeper::set`](crate::Keeper::set)).
+    pub(crate) held: Vec<(usize, Which, f64)>,
     pub(crate) rate: u32,
     pub(crate) quantum: usize,
     /// [`Room::to_variable`](crate::Room::to_variable)

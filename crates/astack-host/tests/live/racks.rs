@@ -122,6 +122,24 @@ fn a_rack_that_ends_leaves_the_dry_sound_until_another_is_there() {
 }
 
 #[test]
+fn the_next_rack_begins_with_what_the_program_holds() {
+    let mut run = Run::open(&rack(), &[QUARTER]);
+    run.until_plugins();
+    run.keeper().set(0, "Gain", 0.5).expect("it has it");
+    (0..12).for_each(|_| run.send(None));
+    run.gain = 0.5;
+    run.until_plugins();
+    signal(my_rack(), "-KILL");
+    run.until("the failure is reported", |run| !run.failures().is_empty());
+    let from = run.latencies.len();
+    run.until_back(1);
+    // Dry or so, and never as it was saved.
+    for quantum in from..run.latencies.len() {
+        run.judge(quantum);
+    }
+}
+
+#[test]
 fn a_plug_in_that_is_off_is_off_in_the_next_rack() {
     let mut run = Run::open(&rack(), &[QUARTER, QUARTER]);
     run.until_plugins();

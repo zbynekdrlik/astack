@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, violation_count};
 use astack_host::{
-    Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Plugin, Room, SavedState,
+    Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Knob, Plugin, Room, SavedState,
 };
 use astack_testplug::{CRASH, HANG, KEY, LONGER, SPOIL, Settings, stall};
 
@@ -717,6 +717,7 @@ fn what_is_set_before_the_plug_ins_come_is_what_they_begin_with() {
             plugin,
             setting,
             reason,
+            ..
         } => Some((plugin, setting, reason)),
         _ => None,
     });
@@ -1180,4 +1181,83 @@ fn until_free<T: PartialEq + std::fmt::Debug>(
             Err(error) => panic!("after {:?}: {error}", start.elapsed()),
         }
     }
+}
+
+fn gain(keeper: &Keeper, slot: usize) -> Knob {
+    let knobs = keeper.knobs(slot).expect("it says its settings");
+    let gain = knobs.into_iter().find(|knob| knob.title == "Gain");
+    gain.expect("it has one")
+}
+
+#[test]
+fn a_value_is_not_lost_to_a_hand_before_it() {
+    let own = opens();
+    let (id, keeper) = (gain(&own.keeper, 0).id, &own.keeper);
+    std::thread::scope(|scope| {
+        scope.spawn(|| keeper.open_window(0).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(300));
+        // This one waits for the window.
+        let turned = scope.spawn(|| keeper.turn(0, id, 1.0));
+        std::thread::sleep(Duration::from_millis(300));
+        keeper.set(0, "Gain", 0.25).expect("it has it");
+        std::fs::remove_file(&own.opening).expect("it was there");
+        assert_eq!(turned.join().expect("it comes back"), Ok(()));
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(gain(keeper, 0).at, 0.25);
+}
+
+/// Two plug-ins that do not come back from a change of a setting as long as the
+/// file is there.
+fn turns() -> (Keeper, std::path::PathBuf, tempfile::TempDir) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugin = plugin(folder.path(), settings(0.5, 0));
+    let turning = folder.path().join("turning");
+    let mut direct = direct(None);
+    let told = (astack_testplug::TURNING.into(), (&turning).into());
+    direct.variables.push(told);
+    let plugins = [plugin.clone(), plugin];
+    let (_door, keeper) = Door::open(helper(), &plugins, &direct).expect("it opens");
+    (keeper, turning, folder)
+}
+
+fn until_gain(keeper: &Keeper, slot: usize, at: f64) {
+    let start = Instant::now();
+    loop {
+        match keeper.knobs(slot) {
+            Ok(_) if gain(keeper, slot).at == at => return,
+            Ok(_) | Err(HostError::Busy) => {}
+            Err(error) => panic!("{error}"),
+        }
+        assert!(start.elapsed() < LONG, "it never had it");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_value_is_not_lost_behind_one_that_takes_long() {
+    let (keeper, turning, _folder) = turns();
+    std::fs::write(&turning, "").expect("it is a file");
+    for slot in 0..2 {
+        keeper.set(slot, "Gain", 1.0).expect("it has it");
+    }
+    // Longer than anybody waits for an answer.
+    std::thread::sleep(Duration::from_secs(12));
+    std::fs::remove_file(&turning).expect("it was there");
+    for slot in 0..2 {
+        until_gain(&keeper, slot, 1.0);
+    }
+}
+
+#[test]
+fn a_hand_that_nobody_knows_the_end_of_leaves_what_is_held() {
+    let (keeper, turning, _folder) = turns();
+    let id = gain(&keeper, 0).id;
+    keeper.set(0, "Gain", 1.0).expect("it has it");
+    until_gain(&keeper, 0, 1.0);
+    std::fs::write(&turning, "").expect("it is a file");
+    assert_eq!(keeper.turn(0, id, 0.25), Err(HostError::Busy));
+    std::fs::remove_file(&turning).expect("it was there");
+    std::thread::sleep(Duration::from_millis(500));
+    until_gain(&keeper, 0, 1.0);
 }

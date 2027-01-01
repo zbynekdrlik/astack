@@ -31,8 +31,9 @@ pub enum Event {
     /// A value of [`Keeper::set`](crate::Keeper::set) that the plug-in does not
     /// take. It is not tried again.
     NotSet {
+        slot: usize,
         plugin: Option<String>,
-        /// Its title, or its number.
+        /// Its title, or "number" and its number, as it was set.
         setting: String,
         reason: String,
     },
@@ -109,6 +110,7 @@ impl fmt::Display for Event {
                 plugin,
                 setting,
                 reason,
+                ..
             } => {
                 let plugin = plugin.as_deref().unwrap_or("a plug-in");
                 write!(f, "{setting} of {plugin} was not set: {reason}")
@@ -185,6 +187,7 @@ mod tests {
             ),
             (
                 Event::NotSet {
+                    slot: 0,
                     plugin: Some("Cut".into()),
                     setting: "Muted".into(),
                     reason: "no".into(),

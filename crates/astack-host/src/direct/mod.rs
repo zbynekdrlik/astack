@@ -24,6 +24,7 @@ use plughost::{ChainCanceller, RealtimeConfig, RealtimeStatus, ScanControl};
 use serde::{Deserialize, Serialize};
 
 use crate::chain::{Fault, HostError, Places, Plugin, Sound as Loaded};
+use crate::held::Held;
 use crate::here::{self, Ready};
 use crate::keeper::{ANSWERS, Keeper, Keeping, Start};
 use crate::room::Room;
@@ -160,7 +161,7 @@ impl Door {
         let nobody = (&ChainCanceller::new(), &ScanControl::default());
         let ready = direct.start(application, plugins, nobody)?;
         let shared = Arc::new(Shared::with_memory(ready.latency, memory));
-        let keeper = Keeper::start(ready, shared, direct.keeping())?;
+        let keeper = Keeper::start(ready, shared, direct.keeping(), Held::default())?;
         Ok((door, keeper))
     }
 

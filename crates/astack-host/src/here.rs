@@ -64,13 +64,13 @@ pub(crate) struct Here {
 /// Starts a process with `plugins` in it, stereo. `application` is the
 /// executable that calls [`run_if_helper`](crate::run_if_helper). While it
 /// starts, a plug-in may take as long as `patience` for an answer. Those at `off`
-/// begin switched off.
+/// begin switched off, and all of them with what is `held`.
 pub(crate) fn open(
     application: &Path,
     plugins: &[Plugin],
     setting: &Setting,
     pace: Pace,
-    off: &[usize],
+    (off, held): (&[usize], Held),
     patience: Duration,
     canceller: &ChainCanceller,
 ) -> Result<(Here, Keeper), HostError> {
@@ -125,6 +125,7 @@ pub(crate) fn open(
             longest,
             patience,
         },
+        held,
     )?;
     Ok((here, keeper))
 }
@@ -181,16 +182,20 @@ pub(crate) fn hold(chain: &mut Chain, held: &Held) -> Vec<Lost> {
 }
 
 pub(crate) fn give(chain: &mut Chain, held: &Held) -> Vec<Lost> {
-    held.give(
-        |slot, id, at| match chain.inner.set_parameter(slot, id, at) {
-            // One that is busy has it already and comes to it.
+    held.give(|slot, id, _, at| {
+        // Behind, it would not even be asked.
+        if !matches!(chain.inner.is_behind(), Ok(false)) {
+            return Given::Later;
+        }
+        match chain.inner.set_parameter(slot, id, at) {
+            // One that is busy was asked and comes to it.
             Ok(()) | Err(plughost::Error::Busy) => Given::Yes,
             Err(error @ (plughost::Error::Operation { .. } | plughost::Error::Input { .. })) => {
                 Given::Never(crate::chain::whole(&error))
             }
             Err(_) => Given::Later,
-        },
-    )
+        }
+    })
 }
 
 /// Starts one in `place`, its room with its variables.

@@ -60,7 +60,8 @@ pub(crate) enum Command {
     HasWindow(Answer<bool>),
     Knobs(usize, Answer<Vec<Knob>>),
     Words(usize, u64, f64, Answer<String>),
-    Turn(usize, u64, f64, Answer<()>),
+    /// With how many values were [`Held`] when it was wanted.
+    Turn(usize, u64, f64, u64, Answer<()>),
     Switch(usize, bool, Answer<()>),
     /// Something was set ([`Held`]).
     Give,
@@ -74,7 +75,7 @@ impl Command {
         match self {
             Self::Save(answer) => drop(answer.send(Err(error))),
             Self::Open(_, answer) => drop(answer.send(Err(error))),
-            Self::Close(_, answer) | Self::Turn(_, _, _, answer) | Self::Switch(_, _, answer) => {
+            Self::Close(_, answer) | Self::Turn(.., answer) | Self::Switch(_, _, answer) => {
                 drop(answer.send(Err(error)));
             }
             Self::HasWindow(answer) => drop(answer.send(Err(error))),
@@ -154,6 +155,7 @@ impl Tells {
     pub(crate) fn lost(&self, names: &[String], lost: Vec<Lost>) {
         for lost in lost {
             self.tell(Event::NotSet {
+                slot: lost.slot,
                 plugin: names.get(lost.slot).cloned(),
                 setting: lost.which.to_string(),
                 reason: lost.reason,
@@ -181,14 +183,19 @@ impl Keeper {
         mut ready: Ready,
         shared: Arc<Shared>,
         keeping: Keeping,
+        held: Held,
     ) -> Result<Self, HostError> {
-        let start = Start::default();
-        // Nothing is held yet.
-        let _ = ready.hold(&start.held);
+        let lost = ready.hold(&held);
+        let start = Start {
+            held: Arc::new(held),
+            ..Start::default()
+        };
         let start = Arc::new(Mutex::new(start));
         let names = ready.chain.names().to_vec();
         let (theirs, starts) = (Arc::clone(&shared), Arc::clone(&start));
+        let known = names.clone();
         Self::with(names, shared, start, move |tells| {
+            tells.lost(&known, lost);
             let watch = Watch::new(ready, theirs, starts, tells, keeping, Retries::default());
             move |orders| watch.run(&orders)
         })
@@ -336,7 +343,8 @@ impl Keeper {
     ///
     /// # Errors
     ///
-    /// Fails while the plug-ins do not run.
+    /// Fails while the plug-ins do not run, and with [`HostError::Busy`] when they
+    /// begin to be busy just then. It is closed when they listen again.
     pub fn close_window(&self, slot: usize) -> Result<(), HostError> {
         self.ask(|answer| Command::Close(slot, answer))
     }
@@ -373,18 +381,17 @@ impl Keeper {
     /// Changes the setting `id` of the plug-in at `slot` to `at`, 0 to 1, as a
     /// hand in its window would. A process started again has the settings saved
     /// last ([`save`](Self::save)), without it. One that the program holds
-    /// ([`set`](Self::set)) is not held any more.
+    /// ([`set`](Self::set)) is not held any more, unless it was set again
+    /// meanwhile.
     ///
     /// # Errors
     ///
     /// Fails while the plug-ins do not run, and when the plug-in has no such
-    /// setting or lets nobody change it.
+    /// setting or lets nobody change it. After [`HostError::Busy`] the plug-in may
+    /// still turn it when it listens again; what the program holds stays held then.
     pub fn turn(&self, slot: usize, id: u64, at: f64) -> Result<(), HostError> {
-        let held = Arc::clone(&lock(&self.start).held);
-        let count = held.count();
-        self.ask(|answer| Command::Turn(slot, id, at, answer))?;
-        held.forget(slot, id, count);
-        Ok(())
+        let count = lock(&self.start).held.count();
+        self.ask(|answer| Command::Turn(slot, id, at, count, answer))
     }
 
     /// Holds a setting of the plug-in at `slot` at `at`, 0 to 1: the plug-in has
@@ -668,10 +675,6 @@ impl Watch {
                 return self.refuse(order);
             }
         }
-        if matches!(order, Command::Turn(..)) {
-            // What was set before it comes before it.
-            self.give();
-        }
         self.chain.inner.set_control_timeout(ANSWERS);
         self.chain.inner.set_patient(true);
         self.answer(order);
@@ -743,8 +746,8 @@ impl Watch {
                 let words = |watch: &mut Self| watch.chain.words(slot, id, at);
                 let _ = answer.send(self.running().and_then(words));
             }
-            Command::Turn(slot, id, at, answer) => {
-                let turn = |watch: &mut Self| watch.chain.set(slot, id, at);
+            Command::Turn(slot, id, at, count, answer) => {
+                let turn = |watch: &mut Self| watch.turn(slot, id, at, count);
                 let _ = answer.send(self.running().and_then(turn));
             }
             Command::Switch(slot, on, answer) => {
@@ -924,6 +927,19 @@ impl Watch {
         self.report(now);
     }
 
+    fn turn(&mut self, slot: usize, id: u64, at: f64, count: u64) -> Result<(), HostError> {
+        let held = Arc::clone(&lock(&self.start).held);
+        // What was set before it comes before it.
+        let lost = here::give(&mut self.chain, &held);
+        self.tells.lost(self.chain.names(), lost);
+        if !matches!(self.chain.inner.is_behind(), Ok(false)) {
+            return Err(HostError::Busy);
+        }
+        let turned = self.chain.set(slot, id, at);
+        held.turned(slot, id, count, turned.is_ok());
+        turned
+    }
+
     /// Gives the plug-ins what was set, when they listen.
     fn give(&mut self) {
         let held = Arc::clone(&lock(&self.start).held);
@@ -1003,10 +1019,14 @@ impl Watch {
     /// beginning. Without that there is no sound when they were given up, `silent`,
     /// so its process is ended; a new delay can wait.
     fn begins_again(&mut self, silent: bool) -> bool {
-        let within = if silent { self.patience } else { HANG };
         let is_busy = match self.opening {
             Some(_) => true,
-            None => matches!(self.chain.inner.is_free(within), Ok(false)),
+            None if silent => {
+                // An answer that is owed for a moment only is waited for.
+                matches!(self.chain.inner.catches_up(HANG), Ok(false))
+                    || matches!(self.chain.inner.is_free(self.patience), Ok(false))
+            }
+            None => matches!(self.chain.inner.is_free(HANG), Ok(false)),
         };
         if is_busy && silent {
             let [window, _] = self.chain.inner.calling();
