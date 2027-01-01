@@ -15,7 +15,7 @@
 
 use astack_core::ramp::Ramp;
 use astack_core::setting::{check, gain};
-use astack_core::{Ahead, Insert, SettingError};
+use astack_core::{Adjust, Ahead, Insert, SettingError};
 use serde::{Deserialize, Serialize};
 
 use crate::dynamics::{Pole, Share, frames, glide};
@@ -205,6 +205,23 @@ impl Insert for Gate {
 
     fn restart(&mut self) {
         self.ahead.clear();
+    }
+}
+
+impl Adjust for Gate {
+    type Settings = GateSettings;
+
+    fn check(settings: &GateSettings) -> Result<(), SettingError> {
+        settings.check()
+    }
+
+    fn adjust(&mut self, settings: &GateSettings, on: bool) {
+        // They were checked, so it takes them.
+        let _ = self.set(settings, on);
+    }
+
+    fn take_lowest(&mut self) -> f64 {
+        Self::take_lowest(self)
     }
 }
 

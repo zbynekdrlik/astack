@@ -13,7 +13,7 @@
 
 use astack_core::ramp::Ramp;
 use astack_core::setting::{check, gain};
-use astack_core::{Ahead, Insert, SettingError};
+use astack_core::{Adjust, Ahead, Insert, SettingError};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::dynamics::{Level, Share, frames, glide};
@@ -170,6 +170,23 @@ impl Insert for Compressor {
 
     fn restart(&mut self) {
         self.ahead.clear();
+    }
+}
+
+impl Adjust for Compressor {
+    type Settings = CompressorSettings;
+
+    fn check(settings: &CompressorSettings) -> Result<(), SettingError> {
+        settings.check()
+    }
+
+    fn adjust(&mut self, settings: &CompressorSettings, on: bool) {
+        // They were checked, so it takes them.
+        let _ = self.set(settings, on);
+    }
+
+    fn take_lowest(&mut self) -> f64 {
+        Self::take_lowest(self)
     }
 }
 
