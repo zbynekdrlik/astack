@@ -14,7 +14,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, violation_count};
-use astack_host::{Direct, DirectChain, Door, HostError, Keeper, Plugin, Room, SavedState};
+use astack_host::{
+    Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Plugin, Room, SavedState,
+};
 use astack_testplug::{CRASH, HANG, KEY, LONGER, SPOIL, Settings, stall};
 
 #[global_allocator]
@@ -552,4 +554,24 @@ fn one_plug_in_is_switched_while_the_others_play_on() {
     keeper.set_plugin_on(1, false).expect("the next one has it");
     std::fs::rename(&away, &file).expect("renamed back");
     until(&mut chain, 1.0, all(0.5));
+}
+
+/// It is the plug-in that hangs that somebody wants out of the way.
+#[test]
+fn a_switch_does_not_make_a_hang_longer() {
+    let mut own = own(settings(0.5, 0), None);
+    until(&mut own.chain, 1.0, all(0.5));
+    event(&mut own.chain, HANG, 1.0, 0.0, Duration::from_millis(50));
+    let start = Instant::now();
+    own.keeper.set_plugin_on(0, false).expect("it is taken");
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    let failed = own.keeper.events().find_map(|event| match event {
+        Event::Failed { how, .. } => Some(how),
+        _ => None,
+    });
+    assert_eq!(failed, Some(Failure::Hung));
+    until_told(&own.keeper, |status| status.process.is_some());
+    own.keeper.set_plugin_on(0, true).expect("it is there");
+    until(&mut own.chain, 1.0, all(0.5));
 }
