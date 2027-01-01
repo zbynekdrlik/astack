@@ -216,20 +216,27 @@ fn sounds() -> Vec<OsString> {
         .collect()
 }
 
+/// Says to the test below that it is the engine, and which plug-in it has.
+const ENGINE: &str = "ASTACK_HOST_ENGINE";
+
 #[test]
 fn nothing_is_left_of_a_rack_when_its_engine_is_gone() {
+    if let Some(file) = std::env::var_os(ENGINE) {
+        let file = file.into();
+        let plugins = [Plugin { file, state: None }];
+        let _open = LiveChain::open(helper(), &plugins, &setting(&rack())).expect("it starts");
+        // Until it is killed, or whoever should do so gave up.
+        return std::thread::sleep(3 * LONGEST_WAIT);
+    }
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = tempfile::tempdir().expect("a folder");
     let plugins = plugins(&rack(), folder.path(), &[QUARTER]);
     let before = sounds();
-    let mut engine = Command::new(helper())
-        .arg("live")
-        .args(
-            command()
-                .iter()
-                .flat_map(|part| ["--rack".as_ref(), &**part]),
-        )
-        .arg(&plugins[0].file)
+    // This test once more, in a process of its own.
+    let name = "racks::nothing_is_left_of_a_rack_when_its_engine_is_gone";
+    let mut engine = Command::new(std::env::current_exe().expect("this program"))
+        .args([name, "--exact"])
+        .env(ENGINE, &plugins[0].file)
         .stdout(Stdio::null())
         .spawn()
         .expect("it starts");
