@@ -184,8 +184,8 @@ impl Control {
 
     /// Frames that a player had to play and nobody had fed. At the end of a file
     /// they go on until it is stopped. After a hole it waits until it is far
-    /// enough ahead again (10 ms more than what comes at a time) or nothing came for
-    /// 100 ms, and those frames are counted too.
+    /// enough ahead again (10 ms more than what comes at a time), or has no more room,
+    /// or nothing came for 100 ms. Those frames are counted too.
     #[must_use]
     pub fn dry(&self, player: StripId) -> u64 {
         read(self.strip(player).map(|strip| &strip.dry))
@@ -349,7 +349,8 @@ impl Change<'_> {
 
     /// A player goes on with the frame that [`Feed::written`](crate::Feed::written)
     /// gives this number. What was fed before that is passed over, and what plays
-    /// goes out meanwhile; when the frame was not fed yet, the player waits for it.
+    /// goes out meanwhile, over 5 ms if so much of it is left; when the frame was not
+    /// fed yet, the player waits for it.
     /// It cannot go back: for a number that is over already it goes on where it is.
     pub fn play(mut self, player: StripId, from: u64) -> Self {
         let jumps = self.stamp();

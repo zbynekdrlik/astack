@@ -42,7 +42,8 @@ other thread (`src/process/realtime/schedule.rs`).
 The thread that reads the requests makes a switch of a plug-in itself while the
 main thread is at a window, which may take seconds (#44): `src/meanwhile.rs` is
 new, with its calls in `src/lib.rs`, `src/host.rs`, `src/host/bypass.rs` and
-`src/host/realtime.rs`.
+`src/host/realtime.rs`, and `Work::Switch` in `src/process.rs` and
+`src/process/realtime.rs`.
 
 The tests of a chain within the block (`astack-host`, `tests/direct.rs`) notice
 when one of them gets lost.
@@ -64,7 +65,8 @@ that play nothing after a new start, so `RealtimeEndpoint::generation` tells of 
   deadline is its patience.
 - `src/realtime.rs`: `RealtimeConfig::patience` and the words about it.
 - `src/chain.rs` and `src/helper.rs`: `Chain::ask` and `Chain::answer`, which do not
-  wait, so that somebody looks after the chain while a window opens (#44).
+  wait, so that somebody looks after the chain while a window opens (#44), and
+  `Chain::calling`, which plug-ins its two threads are in.
 - `src/scan/mod.rs`: `Scanner::inspect_controlled`, a look into a file in the
   background that can be stopped, so that the end of a program does not wait for a
   plug-in that never loads (#42, the last test of `tests/direct.rs`).

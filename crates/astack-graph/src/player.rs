@@ -127,6 +127,8 @@ pub(crate) struct Player {
     /// It runs dry: it goes out, and waits until there is enough to come in and go
     /// out again.
     waits: bool,
+    /// It was heard before it waited, so there is a hole.
+    is_hole: bool,
     /// The largest piece that came since it waits.
     piece: usize,
     /// For so many frames nothing new came.
@@ -145,10 +147,11 @@ impl Player {
             jumps: 0,
             gain: Ramp::new(0.0, u32::try_from(fade).unwrap_or(u32::MAX)),
             fade,
-            room: frames,
+            room: frames.max(1),
             pieces: samples(PIECES_MS, f64::from(rate)) as usize,
             left: 0,
             waits: false,
+            is_hole: false,
             piece: 0,
             still: 0,
         };
@@ -205,12 +208,14 @@ impl Player {
             let is_silent = self.gain.value() == 0.0;
             // Nothing more comes: it is what is left of a file.
             let is_rest = is_silent && self.left > 0 && self.still >= self.pieces;
-            // So much that the next piece comes before it has to go out again.
-            let enough = (2 * self.fade + self.piece).min(self.room / 2);
+            // So much that the next piece comes before it has to go out again, if
+            // there is room. What just begins has shown no piece yet.
+            let piece = if self.is_hole { self.piece } else { 0 };
+            let enough = (2 * self.fade + piece).min(self.room - 1);
             if self.waits && (self.left > enough || is_rest) {
                 self.waits = false;
             } else if !self.waits && self.left <= self.fade && !is_rest {
-                (self.waits, self.piece) = (true, 0);
+                (self.waits, self.is_hole, self.piece) = (true, !is_silent, 0);
             }
             self.still = self.still.saturating_add(1);
             let is_heard = is_told && !self.waits && self.left > self.fade;

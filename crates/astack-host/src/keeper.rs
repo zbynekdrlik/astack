@@ -262,8 +262,9 @@ impl Keeper {
     /// A process that ends or hangs meanwhile is noticed, and a plug-in can be switched
     /// on and off ([`set_plugin_on`](Self::set_plugin_on)); with a rack
     /// ([`Home::Rack`](crate::Home::Rack)) that waits for the window. Everything
-    /// else waits, also a new delay that a plug-in announces. A window that is not there after ten seconds
-    /// counts as a hang: the process is ended and started again.
+    /// else waits, also a new delay that a plug-in announces, and the new start of
+    /// plug-ins that were too late again and again. A window that is not there
+    /// after ten seconds counts as a hang: the process is ended and started again.
     ///
     /// # Errors
     ///
