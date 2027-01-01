@@ -27,12 +27,12 @@ fn the_curves_stay_what_they_were() {
 /// From another thread it is set by a trait that all devices have.
 #[test]
 fn a_mixer_sets_it_as_every_device() {
-    let band = |db: f64| -> EqualiserSettings {
-        let band = json!({ "kind": "bell", "hz": 1000.0, "db": db, "q": 1.0 });
+    let band = |db: f64, q: f64| -> EqualiserSettings {
+        let band = json!({ "shape": "bell", "hz": 1000.0, "gain_db": db, "q": q });
         serde_json::from_value(json!({ "band": [band] })).unwrap()
     };
-    assert!(Equaliser::check(&band(6.0)).is_ok());
-    assert!(Equaliser::check(&band(f64::NAN)).is_err());
+    assert!(Equaliser::check(&band(6.0, 1.0)).is_ok());
+    assert!(Equaliser::check(&band(6.0, 0.0)).is_err());
     let heard = |mut equaliser: Equaliser| {
         let mut sound = [vec![0.0; 4800], vec![0.0; 4800]];
         sound.iter_mut().for_each(|side| side[2400] = 1.0);
@@ -40,10 +40,10 @@ fn a_mixer_sets_it_as_every_device() {
         equaliser.process([left, right], [&[], &[]]);
         sound
     };
-    let made = || Equaliser::new(&band(0.0), 96_000).unwrap();
+    let made = || Equaliser::new(&band(0.0, 1.0), 96_000).unwrap();
     let (mut set, mut adjusted) = (made(), made());
-    set.set(&band(6.0), true).unwrap();
-    adjusted.adjust(&band(6.0), true);
+    set.set(&band(6.0, 1.0), true).unwrap();
+    adjusted.adjust(&band(6.0, 1.0), true);
     let adjusted = heard(adjusted);
     assert_eq!(adjusted, heard(set));
     assert_ne!(adjusted, heard(made()));
