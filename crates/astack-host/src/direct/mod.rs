@@ -253,16 +253,16 @@ impl Door {
 }
 
 /// In the plug-ins' process: has its worker take the sound from the door, when
-/// it was told one.
-pub(crate) fn use_door() -> Result<(), String> {
+/// it was told one. Gives whether it was.
+pub(crate) fn use_door() -> Result<bool, String> {
     let Some(text) = std::env::var_os(VARIABLE) else {
-        return Ok(());
+        return Ok(false);
     };
     let door = text.to_str().and_then(Door::from_variable);
     let door = door.ok_or("its door has no meaning")?;
     let memory = Memory::open(&door).map_err(|error| format!("its door: {error}"))?;
     plughost_helper::install(Box::new(plugins::Blocks::new(memory)));
-    Ok(())
+    Ok(true)
 }
 
 /// Whether the program with the sound still hands blocks over.

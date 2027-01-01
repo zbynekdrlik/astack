@@ -37,7 +37,9 @@ its answers:
 
 Where Windows' service for sound (MMCSS) is switched off, as on a computer whose
 DAWs it troubles, the worker becomes time critical instead of running like any
-other thread (`src/process/realtime/schedule.rs`).
+other thread (`src/process/realtime/schedule.rs`), unless the process said before that
+it keeps its class: `keep_class` in `src/process/realtime.rs`, which `src/lib.rs`
+gives out (#52).
 
 The thread that reads the requests makes a switch of a plug-in itself while the
 main thread is at a window, which may take seconds (#44): `src/meanwhile.rs` is

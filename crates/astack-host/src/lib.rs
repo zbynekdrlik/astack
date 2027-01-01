@@ -52,14 +52,26 @@ pub fn run_if_helper() -> Option<std::process::ExitCode> {
         return rack::run_if_rack();
     }
     // Before a plug-in is loaded. One in the wrong place is better than none.
-    if let Ok(room) = std::env::var(room::VARIABLE)
-        && let Err(problem) = Room::from_variable(&room).and_then(|room| room.enter())
-    {
-        eprintln!("the plug-ins run where they were started: {problem}");
+    let complain = |problem| eprintln!("the plug-ins run where they were started: {problem}");
+    let mut room = Room::default();
+    if let Ok(told) = std::env::var(room::VARIABLE) {
+        match Room::from_variable(&told) {
+            Ok(told) => room = told,
+            Err(problem) => complain(problem),
+        }
     }
-    if let Err(problem) = direct::use_door() {
-        eprintln!("the plug-ins have no sound: {problem}");
-        return Some(std::process::ExitCode::FAILURE);
+    if let Err(problem) = room.enter() {
+        complain(problem);
+    }
+    match direct::use_door() {
+        Ok(true) => {}
+        // What is heard later has time for those before whom it was told to stay.
+        Ok(false) if room.has_priority() => plughost_helper::keep_class(),
+        Ok(false) => {}
+        Err(problem) => {
+            eprintln!("the plug-ins have no sound: {problem}");
+            return Some(std::process::ExitCode::FAILURE);
+        }
     }
     Some(plughost_helper::run())
 }

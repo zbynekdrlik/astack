@@ -7,9 +7,13 @@
 //!
 //! Where Windows' own service for sound runs (MMCSS), the threads that compute
 //! have their priority from it instead, whatever is said here. Where it is
-//! switched off they are time critical: 15, before every ordinary thread of a
-//! program up to [`Priority::High`], and beside what others have at 15: their
-//! time critical threads, and the highest ones of a program at `High`.
+//! switched off, a priority that is said here holds for those of a
+//! [`LiveChain`](crate::LiveChain), which has the time to stay behind the sound
+//! of its application. Without one, and in a [`DirectChain`](crate::DirectChain)
+//! always, as it has to be done within the block, they are time critical: 15,
+//! before every ordinary thread of a program up to [`Priority::High`], and
+//! beside what others have at 15: their time critical threads, and the highest
+//! ones of a program at `High`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -110,6 +114,10 @@ impl Room {
     #[must_use]
     pub fn is_open(&self) -> bool {
         *self == Self::default()
+    }
+
+    pub(crate) fn has_priority(&self) -> bool {
+        self.priority.is_some()
     }
 
     /// Has this process run there, all its threads and those to come.

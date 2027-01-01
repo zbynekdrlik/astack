@@ -2,6 +2,10 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.24.0
+
+- On a Windows without its service for sound (MMCSS), a priority given in `Room` holds for the plug-ins of a `LiveChain` again (#52). Since 0.20.0 they were time critical there whatever it said, and so took turns with the application's own sound threads. Without a priority in `Room`, and in a `DirectChain` always, they still are time critical.
+
 ## 0.23.0
 
 No sound changes. Two compressors for a sum come in, made after Ableton Live's own (#35).
