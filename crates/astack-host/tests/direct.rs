@@ -710,6 +710,14 @@ fn another_plug_in_in_the_file_is_not_let_in() {
     let (who, reason) = told(&keeper, not_started);
     assert_eq!(who.as_deref(), Some("Another"));
     assert_eq!(reason, error.to_string());
+    // Two more at once, and then it leaves the computer alone for a while.
+    let wait = told(&keeper, |event| match event {
+        Event::Failed { again_in, .. } if !again_in.is_zero() => Some(again_in),
+        _ => None,
+    });
+    assert_eq!(wait, Duration::from_secs(10));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(keeper.events().filter_map(not_started).count(), 0);
 }
 
 /// A plug-in that cannot be used is a failure of that try, and what nobody can

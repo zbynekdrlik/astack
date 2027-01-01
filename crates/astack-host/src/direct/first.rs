@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use plughost::ChainCanceller;
 
-use super::{Direct, Keeps, Plugins, Pulse, Sound};
+use super::{Direct, Keeps, Pulse, Sound};
 use crate::chain::{Fault, HostError, Plugin};
 use crate::events::{Event, Failure, Status};
 use crate::here::Ready;
@@ -39,7 +39,6 @@ impl First {
             if Instant::now() >= next {
                 match self.load() {
                     Ok(ready) => return self.go_on(ready, retries).run(orders),
-                    Err(_) if lock(&self.start).ending => return,
                     Err(Fault { error, slot }) => {
                         let now = Instant::now();
                         let again_in = retries.failed(now);
@@ -121,7 +120,6 @@ impl First {
         };
         *lock(&self.tells.status) = Status {
             quanta: memory.sound(Sound::Newest).load(Ordering::Relaxed),
-            done: memory.plugins(Plugins::Done).load(Ordering::Relaxed),
             dry: self.shared.dry.load(Ordering::Relaxed),
             ..Status::default()
         };
