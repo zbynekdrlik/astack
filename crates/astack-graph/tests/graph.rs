@@ -8,7 +8,7 @@ use astack_core::{Beside, Insert};
 use astack_dynamics::{Gate, GateSettings};
 use astack_eq::settings::{Equaliser, EqualiserSettings};
 use astack_graph::{
-    ChangeError, Control, DeviceId, Engine, Key, Layout, LayoutError, OutputId, Place, Plan,
+    ChangeError, Control, DeviceId, Engine, Feed, Key, Layout, LayoutError, OutputId, Place, Plan,
     StripId, WavError,
 };
 
@@ -1332,4 +1332,108 @@ fn a_chain_may_be_taken_a_block_later() {
     rig.time += 10 * u64::from(RATE);
     let heard = rig.run(&[], output, 4);
     assert_eq!(heard, vec![0.0; 4 * BLOCK]);
+}
+
+/// A player of ones at full gain, with so many frames fed, and what is heard of it.
+struct Ones {
+    rig: Rig,
+    player: StripId,
+    output: OutputId,
+    feed: Feed,
+    heard: Vec<f64>,
+}
+
+impl Ones {
+    fn new() -> Self {
+        let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+        let (player, feed) = layout.player(100_000);
+        let output = layout.output(player.at(Place::In), None);
+        let mut rig = rig(layout);
+        rig.control.change().play(player, 0).give().expect("fine");
+        Self {
+            rig,
+            player,
+            output,
+            feed,
+            heard: vec![0.0],
+        }
+    }
+
+    fn feed(&mut self, frames: usize) {
+        for _ in 0..frames {
+            assert!(self.feed.write([1.0; 2]));
+        }
+    }
+
+    fn run(&mut self, blocks: usize) -> Vec<f64> {
+        let heard = self.rig.run(&[], self.output, blocks);
+        self.heard.extend_from_slice(&heard);
+        heard
+    }
+
+    /// The largest step from one sample to the next.
+    fn step(&self) -> f64 {
+        let steps = self.heard.windows(2).map(|two| (two[1] - two[0]).abs());
+        steps.fold(0.0, f64::max)
+    }
+
+    fn counts(&self) -> (u64, u64) {
+        let control = &self.rig.control;
+        (control.played(self.player), control.dry(self.player))
+    }
+}
+
+/// The smallest step with which 480 frames go from nothing to all.
+const FADE: f64 = 1.0 / 480.0 + 1e-12;
+
+/// A page that plays into the hall loses its connection and comes back.
+#[test]
+fn a_feed_that_breaks_off_is_no_click_and_neither_is_its_return() {
+    for fed in [1000, 1023, 1024, 5000, 5001] {
+        let mut ones = Ones::new();
+        ones.feed(fed);
+        let blocks = fed / BLOCK + 10;
+        ones.run(blocks);
+        assert!(ones.heard.contains(&1.0), "{fed}");
+        assert_eq!(ones.heard[fed], 0.0, "{fed}: out with its last frame");
+        let dry = (blocks * BLOCK - fed) as u64;
+        assert_eq!(ones.counts(), (fed as u64, dry));
+        ones.feed(5000);
+        let heard = ones.run(10);
+        assert!(heard[0] > 0.0, "at once");
+        assert_eq!(heard[500], 1.0);
+        assert_eq!(ones.counts(), (fed as u64 + 1280, dry));
+        assert!(ones.step() <= FADE, "{fed}: {}", ones.step());
+    }
+}
+
+/// A feed that is hardly ahead is heard too, and stays ahead then.
+#[test]
+fn a_feed_in_small_pieces_is_heard_without_a_click() {
+    let mut ones = Ones::new();
+    for _ in 0..100 {
+        ones.feed(BLOCK);
+        ones.run(1);
+    }
+    let end = ones.heard.len() - 50 * BLOCK;
+    assert!(ones.heard[end..].iter().all(|x| *x == 1.0));
+    assert!(ones.step() <= FADE, "{}", ones.step());
+}
+
+/// What is left of a file after a hole is played to its end, however short it is.
+#[test]
+fn the_rest_of_a_file_does_not_wait_for_more() {
+    for (rest, most) in [(1, 0.0), (480, 0.0), (700, 0.45), (960, 1.0)] {
+        let mut ones = Ones::new();
+        ones.feed(1000);
+        ones.run(10);
+        ones.feed(rest);
+        let heard = ones.run(3);
+        assert!(heard.iter().all(|x| *x == 0.0), "more may come");
+        let heard = ones.run(12);
+        assert_eq!(ones.counts().0, 1000 + rest as u64);
+        let peak = heard.iter().copied().fold(0.0, f64::max);
+        assert!((peak - most).abs() < 0.02, "{rest}: {peak}");
+        assert!(ones.step() <= FADE, "{rest}: {}", ones.step());
+    }
 }
