@@ -14,7 +14,8 @@ use crate::SavedState;
 use crate::chain::{Chain, HostError, Knob, slot, whole};
 use crate::direct::{self, Keeps};
 use crate::events::{Event, Failure, Status};
-use crate::here::Ready;
+use crate::held::{Held, Lost, Settings, Which};
+use crate::here::{self, Ready};
 use crate::retries::Retries;
 use crate::way::Shared;
 
@@ -61,6 +62,8 @@ pub(crate) enum Command {
     Words(usize, u64, f64, Answer<String>),
     Turn(usize, u64, f64, Answer<()>),
     Switch(usize, bool, Answer<()>),
+    /// Something was set ([`Held`]).
+    Give,
     End,
 }
 
@@ -77,7 +80,7 @@ impl Command {
             Self::HasWindow(answer) => drop(answer.send(Err(error))),
             Self::Knobs(_, answer) => drop(answer.send(Err(error))),
             Self::Words(_, _, _, answer) => drop(answer.send(Err(error))),
-            Self::End => {}
+            Self::Give | Self::End => {}
         }
     }
 }
@@ -105,6 +108,8 @@ pub(crate) struct Start {
     is_down: bool,
     /// What was switched meanwhile: the places, and whether they are on.
     switched: Vec<(usize, bool)>,
+    /// What is set by the program, whether they run or not.
+    pub(crate) held: Arc<Held>,
 }
 
 impl Start {
@@ -145,6 +150,17 @@ pub(crate) struct Tells {
 }
 
 impl Tells {
+    /// Values that the plug-ins with these `names` do not take.
+    pub(crate) fn lost(&self, names: &[String], lost: Vec<Lost>) {
+        for lost in lost {
+            self.tell(Event::NotSet {
+                plugin: names.get(lost.slot).cloned(),
+                setting: lost.which.to_string(),
+                reason: lost.reason,
+            });
+        }
+    }
+
     /// The status has the process first: whoever hears of an event may ask for it
     /// at once.
     pub(crate) fn tell(&self, event: Event) {
@@ -162,11 +178,14 @@ pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Keeper {
     /// Of a chain in a process of this one's.
     pub(crate) fn start(
-        ready: Ready,
+        mut ready: Ready,
         shared: Arc<Shared>,
         keeping: Keeping,
     ) -> Result<Self, HostError> {
-        let start = Arc::new(Mutex::new(Start::default()));
+        let start = Start::default();
+        // Nothing is held yet.
+        let _ = ready.hold(&start.held);
+        let start = Arc::new(Mutex::new(start));
         let names = ready.chain.names().to_vec();
         let (theirs, starts) = (Arc::clone(&shared), Arc::clone(&start));
         Self::with(names, shared, start, move |tells| {
@@ -353,14 +372,59 @@ impl Keeper {
 
     /// Changes the setting `id` of the plug-in at `slot` to `at`, 0 to 1, as a
     /// hand in its window would. A process started again has the settings saved
-    /// last ([`save`](Self::save)), without it.
+    /// last ([`save`](Self::save)), without it. One that the program holds
+    /// ([`set`](Self::set)) is not held any more.
     ///
     /// # Errors
     ///
     /// Fails while the plug-ins do not run, and when the plug-in has no such
     /// setting or lets nobody change it.
     pub fn turn(&self, slot: usize, id: u64, at: f64) -> Result<(), HostError> {
-        self.ask(|answer| Command::Turn(slot, id, at, answer))
+        let held = Arc::clone(&lock(&self.start).held);
+        let count = held.count();
+        self.ask(|answer| Command::Turn(slot, id, at, answer))?;
+        held.forget(slot, id, count);
+        Ok(())
+    }
+
+    /// Holds a setting of the plug-in at `slot` at `at`, 0 to 1: the plug-in has
+    /// it within a few blocks, and so has every process that is started again,
+    /// whatever was saved. `which` is its title or its number, as
+    /// [`knobs`](Self::knobs) has them.
+    ///
+    /// It waits for nobody, so that somebody who mutes a microphone can tell a
+    /// plug-in with it. What does not run just now, or has a window that opens or a dialog
+    /// open, gets it afterwards, and of several values for one setting the newest.
+    /// The plug-in's window or an automation of its own can still move the
+    /// setting; the next process begins with the value that was set here.
+    ///
+    /// # Errors
+    ///
+    /// Fails at once when the plug-in has no such setting, when several have that
+    /// title, and for a value that is none from 0 to 1. Behind a door that was
+    /// opened at once ([`Door::open_at_once`](crate::Door::open_at_once)) nobody
+    /// knows the settings before the plug-ins were loaded: until then everything is
+    /// taken. What a plug-in turns out not to have, or does not let anybody
+    /// change, is told with [`Event::NotSet`].
+    pub fn set(&self, slot: usize, which: impl Into<Which>, at: f64) -> Result<(), HostError> {
+        if slot >= self.places {
+            return Err(HostError::no_place(slot));
+        }
+        let start = lock(&self.start);
+        if start.ending {
+            return Err(HostError::Down);
+        }
+        start.held.set(slot, which.into(), at)?;
+        // Who loads them gives it to them after that.
+        if !start.is_first {
+            let _ = self.commands.send(Command::Give);
+        }
+        Ok(())
+    }
+
+    /// The settings of each plug-in, by number and title.
+    pub(crate) fn settings(&self) -> Vec<Settings> {
+        lock(&self.start).held.settings()
     }
 
     /// Switches the plug-in at `slot` on or off, within 10 ms. Off, its sound is
@@ -597,12 +661,16 @@ impl Watch {
     fn obey(&mut self, order: Command) {
         // Only what the plug-ins' main thread does needs it to listen. In a dialog
         // of a plug-in it does not, for as long as that is open.
-        let asks_it = !matches!(order, Command::Switch(..) | Command::End);
+        let asks_it = !matches!(order, Command::Switch(..) | Command::Give | Command::End);
         if asks_it && self.again.is_none() && self.opening.is_none() {
             // Nobody looks after the process meanwhile.
             if let Ok(false) = self.chain.inner.is_free(HANG) {
                 return self.refuse(order);
             }
+        }
+        if matches!(order, Command::Turn(..)) {
+            // What was set before it comes before it.
+            self.give();
         }
         self.chain.inner.set_control_timeout(ANSWERS);
         self.chain.inner.set_patient(true);
@@ -636,6 +704,7 @@ impl Watch {
                 let _ = answer.send(Ok(()));
                 return;
             }
+            (_, Command::Give) => return,
             (Some(opening), order) if opening.answer.is_some() => {
                 return opening.later.push(order);
             }
@@ -681,7 +750,7 @@ impl Watch {
             Command::Switch(slot, on, answer) => {
                 let _ = answer.send(self.switch(slot, on));
             }
-            Command::End => {}
+            Command::Give | Command::End => {}
         }
     }
 
@@ -849,9 +918,27 @@ impl Watch {
                 if self.again.is_none() {
                     self.check(now, passed);
                 }
+                self.give();
             }
         }
         self.report(now);
+    }
+
+    /// Gives the plug-ins what was set, when they listen.
+    fn give(&mut self) {
+        let held = Arc::clone(&lock(&self.start).held);
+        if self.again.is_some() || self.opening.is_some() || !held.has_more() {
+            return;
+        }
+        if !matches!(self.chain.inner.is_free(HANG), Ok(true)) {
+            return;
+        }
+        self.chain.inner.set_control_timeout(ANSWERS);
+        self.chain.inner.set_patient(true);
+        let lost = here::give(&mut self.chain, &held);
+        self.chain.inner.set_patient(false);
+        self.chain.inner.set_control_timeout(self.patience);
+        self.tells.lost(self.chain.names(), lost);
     }
 
     fn check(&mut self, now: Instant, passed: Duration) {
@@ -1025,6 +1112,9 @@ impl Watch {
                 self.again = None;
                 let switched = lock(&self.start).runs();
                 self.switch_all(switched);
+                let held = Arc::clone(&lock(&self.start).held);
+                let lost = here::hold(&mut self.chain, &held);
+                self.tells.lost(self.chain.names(), lost);
                 self.stuck = Duration::ZERO;
                 self.measured.before += std::mem::take(&mut self.measured.cpu);
                 self.retries.started(Instant::now());

@@ -20,7 +20,7 @@ use assert_no_alloc::{AllocDisabler, violation_count};
 use astack_core::Insert;
 use astack_host::{
     Event, Failure, Home, HostError, Keeper, Knob, LiveChain, Plugin, Room, SavedState, Setting,
-    Status, SteadyChain,
+    Status, SteadyChain, Which,
 };
 use astack_testplug::{CRASH, HANG, LEARNED, LONGER, RESTLESS, SPOIL, Settings, stall};
 
@@ -70,6 +70,7 @@ in_both_homes! {
     a_stall_too_long_is_covered_and_the_plug_in_plays_on,
     the_settings_saved_last_come_back,
     a_plug_in_that_plays_says_its_settings_and_is_turned,
+    what_the_program_sets_holds_after_a_crash_too,
     one_plug_in_is_switched_off_and_stays_so_after_a_crash,
     a_new_delay_is_told_when_it_is_heard,
     a_plug_in_that_keeps_announcing_its_delay_is_heard_all_the_same,
@@ -1020,6 +1021,46 @@ fn a_plug_in_that_plays_says_its_settings_and_is_turned(home: &Home) {
     assert_eq!(saves(&run), learned);
     turn(&run, 99, 1.0).expect_err("there is no such setting");
     run.keeper().knobs(1).expect_err("there is one plug-in");
+}
+
+fn what_the_program_sets_holds_after_a_crash_too(home: &Home) {
+    let mut run = Run::open(home, &[QUARTER]);
+    run.until_plugins();
+    let set = |run: &mut Run, which: Which, at: f64| {
+        run.keeper().set(0, which, at).expect("it has this setting");
+        run.until("it has it", |run| knob(run, "Gain").at == at);
+        // What was on its way then has the gain from before, or both.
+        (0..12).for_each(|_| run.send(None));
+        run.gain = at;
+        run.until_plugins();
+    };
+    set(&mut run, "Gain".into(), 0.5);
+    run.fail(CRASH, 1);
+    run.until_back(1);
+    let gain = knob(&run, "Gain");
+    assert_eq!(gain.at, 0.5);
+    set(&mut run, gain.id.into(), 0.75);
+
+    let error = |slot, which: Which, at| run.keeper().set(slot, which, at).unwrap_err();
+    let named = run.keeper().names()[0].clone();
+    let no = |setting: &str| HostError::NoSetting {
+        name: named.clone(),
+        setting: setting.into(),
+    };
+    assert_eq!(error(0, "gain".into(), 1.0), no("gain"));
+    assert_eq!(error(0, 99.into(), 1.0), no("number 99"));
+    error(1, "Gain".into(), 1.0);
+    error(0, "Gain".into(), 1.5);
+
+    // A hand on it is the newer will, and nobody saved that.
+    (run.keeper().turn(0, gain.id, 0.5)).expect("it is turned");
+    (0..12).for_each(|_| run.send(None));
+    run.gain = 0.5;
+    run.until_plugins();
+    run.gain = QUARTER.gain;
+    run.fail(CRASH, 2);
+    run.until_back(2);
+    assert_eq!(knob(&run, "Gain").at, QUARTER.gain);
 }
 
 fn a_new_delay_is_told_when_it_is_heard(home: &Home) {

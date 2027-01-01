@@ -63,6 +63,7 @@ fn serve(place: &str) -> Result<(), String> {
     };
     let running = Running {
         names: keeper.names().to_vec(),
+        settings: keeper.settings(),
         latency: here.latency(),
     };
     send(&mut engine, &Tell::Opened(Ok(running))).map_err(whole)?;
@@ -249,6 +250,10 @@ fn obey(keeper: &Keeper, ask: Ask) -> Result<Said, HostError> {
         Ask::Words(slot, id, at) => Said::Words(keeper.words(slot, id, at)?),
         Ask::Turn(slot, id, at) => {
             keeper.turn(slot, id, at)?;
+            Said::Done
+        }
+        Ask::Set(slot, id, at) => {
+            keeper.set(slot, id, at)?;
             Said::Done
         }
         Ask::Switch(slot, on) => {

@@ -695,6 +695,43 @@ fn a_door_is_there_before_its_plug_ins_and_they_come_when_they_can() {
 }
 
 #[test]
+fn what_is_set_before_the_plug_ins_come_is_what_they_begin_with() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let plugins = [plugin(folder.path(), settings(0.5, 0))];
+    let (door, keeper) =
+        Door::open_at_once(helper(), &plugins, &direct(None)).expect("it is there");
+    // Nobody knows its settings yet.
+    for (which, at) in [("Gain", 0.75), ("Muted", 1.0), ("Gain", 0.25)] {
+        keeper.set(0, which, at).expect("it is taken");
+    }
+    keeper
+        .set(1, "Gain", 1.0)
+        .expect_err("there is one plug-in");
+    let mut chain = DirectChain::enter(&door).expect("nobody is in it");
+    until(&mut chain, 1.0, |heard| {
+        // Never as it was saved: the sound fades from 1 to that.
+        heard.last() == Some(&0.25)
+    });
+    let (plugin, setting, reason) = told(&keeper, |event| match event {
+        Event::NotSet {
+            plugin,
+            setting,
+            reason,
+        } => Some((plugin, setting, reason)),
+        _ => None,
+    });
+    assert_eq!(
+        plugin.as_deref(),
+        keeper.names().first().map(String::as_str)
+    );
+    assert_eq!(setting, "Muted");
+    assert!(reason.contains("has no setting Muted"), "{reason}");
+    keeper.set(0, "Muted", 1.0).expect_err("it is known by now");
+    keeper.set(0, "Gain", 0.5).expect("it has it");
+    until(&mut chain, 1.0, all(0.5));
+}
+
+#[test]
 fn switched_off_as_a_whole_it_stays_so_when_the_plug_ins_come() {
     let folder = tempfile::tempdir().expect("a folder");
     let plugins = [plugin(folder.path(), settings(0.5, 0))];
@@ -986,6 +1023,33 @@ fn a_chain_is_looked_after_while_a_window_opens() {
         let opened = opened.join().expect("it comes back");
         assert!(matches!(opened, Err(HostError::Down)), "{opened:?}");
         until(&mut own.chain, 1.0, all(0.125));
+    });
+}
+
+/// Somebody mutes a microphone just then.
+#[test]
+fn nobody_who_sets_something_waits_for_a_window_that_opens() {
+    let mut own = opens();
+    std::thread::scope(|scope| {
+        let opened = scope.spawn(|| own.keeper.open_window(0).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        for gain in [0.75, 1.0] {
+            own.keeper.set(0, "Gain", gain).expect("it has it");
+        }
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(100), "{took:?}");
+        for _ in 0..50 {
+            let heard = block(&mut own.chain, 1.0, 0.0, LONG);
+            assert!(all(0.125)(&heard), "{heard:?}");
+        }
+        std::fs::remove_file(&own.opening).expect("it was there");
+        let opened = opened.join().expect("it comes back");
+        // It has none on Linux, and says so late.
+        let is_lost = matches!(opened, Err(HostError::Down | HostError::Busy));
+        assert!(!is_lost, "{opened:?}");
+        // The newest of them.
+        until(&mut own.chain, 1.0, all(0.25));
     });
 }
 

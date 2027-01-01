@@ -94,9 +94,15 @@ impl First {
         } = self;
         retries.started(Instant::now());
         let _ = names.set(ready.chain.names().to_vec());
-        for (slot, on) in lock(&start).runs() {
+        let (switched, held) = {
+            let mut start = lock(&start);
+            (start.runs(), Arc::clone(&start.held))
+        };
+        for (slot, on) in switched {
             ready.switch(slot, on);
         }
+        let lost = ready.hold(&held);
+        tells.lost(ready.chain.names(), lost);
         (shared.latency).store(ready.latency, Ordering::Release);
         if let Some(memory) = &shared.far {
             (memory.keeps(Keeps::Latency)).store(ready.latency as u64, Ordering::Relaxed);

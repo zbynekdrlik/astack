@@ -28,6 +28,14 @@ pub enum Event {
     /// A plug-in announced another delay: the way through the chain takes
     /// `frames` from now on. The plug-ins started from the beginning for it.
     LatencyChanged { frames: usize },
+    /// A value of [`Keeper::set`](crate::Keeper::set) that the plug-in does not
+    /// take. It is not tried again.
+    NotSet {
+        plugin: Option<String>,
+        /// Its title, or its number.
+        setting: String,
+        reason: String,
+    },
 }
 
 impl Event {
@@ -45,7 +53,7 @@ impl Event {
             } => status.resting = true,
             Self::Failed { .. } => (status.process, status.resting) = (None, false),
             Self::LatencyChanged { frames } => status.latency = frames,
-            Self::Missed { .. } => {}
+            Self::Missed { .. } | Self::NotSet { .. } => {}
         }
     }
 }
@@ -97,6 +105,14 @@ impl fmt::Display for Event {
             }
             Self::Back { process } => write!(f, "back, process {process}"),
             Self::LatencyChanged { frames } => write!(f, "{frames} frames of delay from now on"),
+            Self::NotSet {
+                plugin,
+                setting,
+                reason,
+            } => {
+                let plugin = plugin.as_deref().unwrap_or("a plug-in");
+                write!(f, "{setting} of {plugin} was not set: {reason}")
+            }
         }
     }
 }
@@ -166,6 +182,14 @@ mod tests {
             (
                 Event::LatencyChanged { frames: 40 },
                 "40 frames of delay from now on",
+            ),
+            (
+                Event::NotSet {
+                    plugin: Some("Cut".into()),
+                    setting: "Muted".into(),
+                    reason: "no".into(),
+                },
+                "Muted of Cut was not set: no",
             ),
         ] {
             assert_eq!(event.to_string(), line);

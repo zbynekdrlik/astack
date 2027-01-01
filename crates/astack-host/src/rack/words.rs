@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chain::{HostError, Knob, Plugin};
 use crate::events::{Event, Status};
+use crate::held::Settings;
 use crate::state::SavedState;
 
 /// The variable by which a process knows that it is to be a rack. It says where
@@ -34,6 +35,7 @@ pub(crate) enum Ask {
     Words(usize, u64, f64),
     Turn(usize, u64, f64),
     Switch(usize, bool),
+    Set(usize, u64, f64),
 }
 
 /// The chain it is to have.
@@ -69,6 +71,7 @@ pub(crate) enum Tell {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Running {
     pub(crate) names: Vec<String>,
+    pub(crate) settings: Vec<Settings>,
     /// The way through the whole chain, in frames.
     pub(crate) latency: usize,
 }
