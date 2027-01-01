@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use astack_core::Beside;
+
 use super::Door;
 use super::memory::{ALWAYS, Back, Keeps, Memory, Sound};
 use crate::chain::HostError;
@@ -303,6 +305,24 @@ impl Patience {
             self.left -= 1;
         }
         is_heard
+    }
+}
+
+impl Beside for DirectChain {
+    fn latency(&self) -> usize {
+        Self::latency(self)
+    }
+
+    fn hand(&mut self, sound: [&[f64]; 2], key: [&[f64]; 2]) {
+        Self::hand(self, sound, key);
+    }
+
+    fn take(&mut self, heard: [&mut [f64]; 2], until: Instant) {
+        Self::take(self, heard, until);
+    }
+
+    fn restart(&mut self) {
+        Self::restart(self);
     }
 }
 

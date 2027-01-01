@@ -2,6 +2,23 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.19.0
+
+No sound changes. New is `astack-graph`, the graph of a mixer (#34), for the hall's mixer first.
+
+- A `Layout` says what there is: inputs, players, buses, their rows of devices, what is sent where, outputs and listeners. `build` works the order out once, or says which strips make a circle, and gives the `Engine` for the sound thread and the `Control` for the others.
+- Every strip is the same: trim, devices, fader with pan, mute. Whatever takes sound from it names a `Place`.
+- `Plan::Early` waits for nobody. `Plan::Together(frames)` brings every way to the same moment after its stamp, in the buses too.
+- A `Change` is made whole from one sample on or not at all. A fader moves within 10 ms, `fade` evenly in dB over any time until something else is written to it.
+- Devices that compute beside the sound thread, as a `DirectChain`, are handed their blocks together and waited for together; `Engine::waves` says how many times in a block.
+- One that must cost nothing of a block's time is taken in the next block instead (`Layout::beside_later`), a block later.
+- A key can be taken from the block before, for what hears the loudspeakers.
+- 21 inputs, 3 buses and 7 stereo outputs take 0.05 ms of a block's 1.33 on a server of ours, without what the devices cost.
+
+`astack-core` has two traits more: `Adjust`, a device that is set by one value (the equaliser, the compressor and the gate have it), and `Beside`, one that computes beside the sound thread. `DirectChain` of `astack-host` is a `Beside`.
+
+What to do: nothing.
+
 ## 0.18.0
 
 No sound changes. New in `astack-host` is a chain that adds no delay, for a hall's mixer (#33).

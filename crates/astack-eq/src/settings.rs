@@ -8,7 +8,7 @@
 use core::f64::consts::LN_2;
 
 use astack_core::setting::{check, gain};
-use astack_core::{Insert, SettingError};
+use astack_core::{Adjust, Insert, SettingError};
 use serde::{Deserialize, Serialize};
 
 use crate::{BANDS, Band, BandKind, EqParams, Equalizer, FREQ_MAX, FREQ_MIN, response_db};
@@ -159,6 +159,19 @@ impl Insert for Equaliser {
 
     fn restart(&mut self) {
         self.0.reset();
+    }
+}
+
+impl Adjust for Equaliser {
+    type Settings = EqualiserSettings;
+
+    fn check(settings: &EqualiserSettings) -> Result<(), SettingError> {
+        settings.check()
+    }
+
+    fn adjust(&mut self, settings: &EqualiserSettings, on: bool) {
+        // They were checked, so it takes them.
+        let _ = self.set(settings, on);
     }
 }
 

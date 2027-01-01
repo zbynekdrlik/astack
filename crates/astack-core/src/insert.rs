@@ -1,5 +1,9 @@
 //! Something a path's sound runs through.
 
+use std::time::Instant;
+
+use crate::SettingError;
+
 /// Something a path's sound runs through: a device of ours or a chain of
 /// plug-ins. It lives in the sound thread; whoever controls it from another
 /// thread does so without a lock.
@@ -25,5 +29,46 @@ pub trait Insert: Send {
     /// came before (a long hole, a clock that was set). Afterwards it gives
     /// silence for as long as [`Insert::latency`] says, as at the start. The
     /// level it has come to may stay.
+    fn restart(&mut self);
+}
+
+/// A device that is set by one value of settings, from another thread: a mixer
+/// hands them to the sound thread together with all else that changes then.
+pub trait Adjust: Insert {
+    type Settings: Clone + Send + Sync + 'static;
+
+    /// # Errors
+    ///
+    /// Fails for settings that the device cannot have.
+    fn check(settings: &Self::Settings) -> Result<(), SettingError>;
+
+    /// Works by `settings` from the next frame on, or, when it is not `on`, lets
+    /// the sound through as it is, as late as before. They were checked;
+    /// impossible ones change nothing.
+    fn adjust(&mut self, settings: &Self::Settings, on: bool);
+
+    /// The lowest gain it gave to the sound since the last call, without what it
+    /// changes the level by behind that; one when it lowered nothing.
+    fn take_lowest(&mut self) -> f64 {
+        1.0
+    }
+}
+
+/// Something that computes beside the sound thread, as plug-ins in a process of
+/// their own: a block is handed over and taken later. So several of them compute
+/// at once when all are handed their blocks first.
+pub trait Beside: Send {
+    /// Frames of delay it adds now.
+    fn latency(&self) -> usize;
+
+    /// Hands the next block over and does not wait. `key` is as with
+    /// [`Insert::process`].
+    fn hand(&mut self, sound: [&[f64]; 2], key: [&[f64]; 2]);
+
+    /// Waits for that block, no longer than until the moment `until`, and gives
+    /// what came of it. Something has to be heard in any case.
+    fn take(&mut self, heard: [&mut [f64]; 2], until: Instant);
+
+    /// As [`Insert::restart`].
     fn restart(&mut self);
 }
