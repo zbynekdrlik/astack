@@ -80,9 +80,18 @@ fn an_application_that_takes_it_by_git_finds_the_plug_in() {
     fs::write(application.join("tests/found.rs"), TEST).expect("there is room");
     // The same versions as here, which are on this computer already.
     fs::copy(root.join("Cargo.lock"), application.join("Cargo.lock")).expect("there is room");
-    let mut cargo = Command::new(env!("CARGO"));
-    cargo
-        .current_dir(&application)
-        .args(["test", "--target-dir", "target"]);
-    run(&mut cargo);
+    // A newer cargo gives everything it builds a folder of its own; the one of
+    // this repository does so when it is asked to.
+    for (target, asked) in [("target", None), ("apart", Some("-Zbuild-dir-new-layout"))] {
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo
+            .current_dir(&application)
+            .env_remove("CARGO_TARGET_DIR")
+            .env("RUSTC_BOOTSTRAP", "1")
+            .args(["test", "--target-dir", target])
+            .args(asked);
+        run(&mut cargo);
+    }
+    let apart = application.join("apart/debug/build/astack-testplug");
+    assert!(apart.is_dir(), "it was not built as a newer cargo does");
 }
