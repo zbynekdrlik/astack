@@ -71,6 +71,9 @@ impl Host {
         if !self.realtime_running {
             drop(self.processing.request(Command::Realtime(Realtime::Start)));
             self.realtime_running = true;
+            let slots = self.dry_paths.iter().zip(&self.dry_lines);
+            let can = slots.map(|(path, line)| path.is_some() && *line).collect();
+            self.meanwhile.runs(can);
         }
         Response::Done
     }
@@ -78,6 +81,7 @@ impl Host {
     pub(super) fn stop_realtime(&mut self) -> Response {
         if self.realtime_running {
             drop(self.processing.request(Command::Realtime(Realtime::Stop)));
+            self.meanwhile.runs(Vec::new());
             self.realtime_running = false;
         }
         Response::Done
@@ -112,6 +116,7 @@ impl Host {
                     .request(Command::Realtime(Realtime::Install(None))),
             );
             self.processing.set_bell(None);
+            self.meanwhile.runs(Vec::new());
             self.realtime_installed = false;
             self.realtime_running = false;
         }

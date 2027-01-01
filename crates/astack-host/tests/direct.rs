@@ -996,3 +996,61 @@ fn a_plug_in_is_switched_while_a_window_opens() {
             .all(|event| !matches!(event, Event::Failed { .. }))
     );
 }
+
+/// Whoever opens it holds the keeper, and the mixer is told to end.
+#[test]
+fn a_keeper_is_ended_while_a_window_opens() {
+    let own = opens();
+    let start = std::thread::scope(|scope| {
+        let opened = scope.spawn(|| own.keeper.open_window(0).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        own.keeper.end();
+        let opened = opened.join().expect("it comes back");
+        assert!(matches!(opened, Err(HostError::Down)), "{opened:?}");
+        assert!(matches!(own.keeper.save(), Err(HostError::Down)));
+        start
+    });
+    drop(own.keeper);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn a_window_that_never_comes_has_its_process_ended() {
+    let mut own = opens();
+    let (keeper, chain) = (&own.keeper, &mut own.chain);
+    std::thread::scope(|scope| {
+        let opened = scope.spawn(|| {
+            let start = Instant::now();
+            (keeper.open_window(1).map(|_| ()), start.elapsed())
+        });
+        // What waits for it does not wait longer.
+        std::thread::sleep(Duration::from_millis(300));
+        let saved = scope.spawn(|| keeper.save().map(|_| ()));
+        while !opened.is_finished() {
+            let heard = block(chain, 1.0, 0.0, LONG);
+            // The plug-ins play on until then.
+            assert!(all(0.125)(&heard) || heard[0] > 0.125, "{:?}", &heard[..4]);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (opened, took) = opened.join().expect("it comes back");
+        assert!(matches!(opened, Err(HostError::Down)), "{opened:?}");
+        assert!((10..14).contains(&took.as_secs()), "{took:?}");
+        let saved = saved.join().expect("it comes back");
+        assert!(matches!(saved, Err(HostError::Down)), "{saved:?}");
+        let reason = told(keeper, |event| match event {
+            Event::Failed {
+                how: Failure::Hung,
+                plugin,
+                reason,
+                ..
+            } => Some((plugin, reason)),
+            _ => None,
+        });
+        assert!(reason.0.is_some());
+        assert_eq!(reason.1, "no window after 10 s");
+        std::fs::remove_file(&own.opening).expect("it was there");
+        until(chain, 1.0, all(0.125));
+    });
+}

@@ -8,6 +8,7 @@ mod errors;
 mod events;
 mod host;
 mod lifetime;
+mod meanwhile;
 #[cfg(target_os = "linux")]
 mod locale;
 mod presets;
@@ -174,6 +175,7 @@ fn serve(mode: Mode, name: &std::ffi::OsStr, token: u64) -> io::Result<()> {
     let mut host = None;
     let mut blocks = None;
     let mut transfers = None;
+    let mut meanwhile = None;
     if mode != Mode::Scan {
         let (processing, work) = process::Processing::spawn(responder.clone())?;
         #[cfg(target_os = "macos")]
@@ -182,10 +184,13 @@ fn serve(mode: Mode, name: &std::ffi::OsStr, token: u64) -> io::Result<()> {
         let remote = false;
         let transfer = Arc::new(transfer::Receiver::take_from_stdin()?);
         transfers = Some(Arc::clone(&transfer));
+        let switches = Arc::new(meanwhile::Meanwhile::new(Arc::clone(&processing)));
+        meanwhile = Some(Arc::clone(&switches));
         host = Some(host::Host::new(
             transfer,
             responder.clone(),
             processing,
+            switches,
             remote,
         ));
         blocks = Some(work);
@@ -238,6 +243,9 @@ fn serve(mode: Mode, name: &std::ffi::OsStr, token: u64) -> io::Result<()> {
                 (request, _, _) => {
                     if counted {
                         responder.begin();
+                    }
+                    if let Some(meanwhile) = &meanwhile {
+                        meanwhile.read(&request);
                     }
                     let sent = requests.send(request).is_ok();
                     events::wake();

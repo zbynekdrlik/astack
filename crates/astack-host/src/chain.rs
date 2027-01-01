@@ -513,9 +513,13 @@ impl Chain {
         }
         // Nobody could find it, so nobody would close it.
         self.close_window(slot)?;
-        Err(HostError::NoWindow {
+        Err(self.no_window(slot))
+    }
+
+    pub(crate) fn no_window(&self, slot: usize) -> HostError {
+        HostError::NoWindow {
             name: self.names.get(slot).cloned().unwrap_or_default(),
-        })
+        }
     }
 
     /// Closes it.

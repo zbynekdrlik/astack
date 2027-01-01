@@ -26,7 +26,7 @@ impl Host {
             }
         }
         self.host_bypass[slot] = enabled;
-        if self.audio_config.is_some() {
+        if self.audio_config.is_some() && !self.meanwhile.is_made() {
             drop(self.processing.request(Command::HostBypass {
                 slot,
                 enabled,

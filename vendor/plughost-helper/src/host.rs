@@ -26,6 +26,7 @@ use crate::calls::Calls;
 use crate::editor::EditorWindow;
 use crate::errors::LOCAL_EDITOR_IN_REMOTE;
 use crate::errors::WRONG_MODE;
+use crate::meanwhile::Meanwhile;
 use crate::process::audio_timing::{self, AudioTiming};
 use crate::process::prepared::DryPath;
 use crate::process::{AudioThread, Command, Pipeline, Processing};
@@ -47,6 +48,8 @@ pub(crate) struct Host {
     responder: crate::Responder,
     editors: Vec<Option<EditorWindow>>,
     processing: Arc<Processing>,
+    /// What the reader of the requests does while this thread is at an editor.
+    meanwhile: Arc<Meanwhile>,
     /// The slots the processing thread was given room for, which a batch of its timing changes
     /// holds.
     change_slots: crate::process::ChangeSlots,
@@ -78,6 +81,7 @@ impl Host {
         transfer: Arc<transfer::Receiver>,
         responder: crate::Responder,
         processing: Arc<Processing>,
+        meanwhile: Arc<Meanwhile>,
         remote: bool,
     ) -> Self {
         #[cfg(target_os = "macos")]
@@ -102,6 +106,7 @@ impl Host {
             responder,
             editors: Vec::new(),
             processing,
+            meanwhile,
             change_slots: Default::default(),
             audio_config: None,
             audio_slots: Vec::new(),
@@ -136,7 +141,9 @@ impl Host {
                     | Request::SetHostBypass { .. }
                     | Request::Reset
             );
+        let is_editor = Meanwhile::is_editor(&request);
         let response = self.dispatch(request);
+        self.meanwhile.done(is_editor);
         #[cfg(target_os = "macos")]
         self.publish_remote();
         self.collect_parameter_events();
