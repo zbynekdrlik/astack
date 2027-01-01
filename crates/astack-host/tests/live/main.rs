@@ -86,6 +86,8 @@ in_both_homes! {
     #[cfg(windows)]
     a_dialog_of_a_plug_in_leaves_the_sound_alone,
     #[cfg(windows)]
+    a_chain_without_sound_does_not_wait_for_a_dialog,
+    #[cfg(windows)]
     the_process_runs_where_it_is_told_after_a_crash_too,
     #[cfg(windows)]
     plug_ins_with_a_priority_stay_behind_the_sound,
@@ -733,12 +735,22 @@ fn the_process_runs_where_it_is_told_after_a_crash_too(home: &Home) {
     assert_eq!(runs_where(second), "1 BelowNormal");
 }
 
-/// Somebody left the window of a plug-in to choose a file open, and the program
-/// saves, and closes the plug-in's window.
 #[cfg(windows)]
-fn a_dialog_of_a_plug_in_leaves_the_sound_alone(home: &Home) {
-    let folder = tempfile::tempdir().expect("a folder");
-    let dialog = folder.path().join("dialog");
+#[allow(unsafe_code)] // Windows' own function.
+fn is_visible(window: astack_window::Window) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    let window = HWND(window.handle as usize as *mut std::ffi::c_void);
+    // SAFETY: a plain question; Windows itself checks the handle.
+    unsafe { IsWindowVisible(window) }.as_bool()
+}
+
+/// A chain whose plug-in has its window open, and a dialog in front of it as
+/// long as the file is there.
+#[cfg(windows)]
+fn with_a_dialog(home: &Home, folder: &Path) -> (Run, astack_window::Window, PathBuf) {
+    let dialog = folder.join("dialog");
     let variables = [
         (astack_testplug::WINDOW.into(), "1".into()),
         (astack_testplug::DIALOG.into(), (&dialog).into()),
@@ -750,25 +762,39 @@ fn a_dialog_of_a_plug_in_leaves_the_sound_alone(home: &Home) {
     let mut run = Run::open_as(&setting, &[QUARTER]);
     let window = run.keeper().open_window(0).expect("it has a window");
     run.until_plugins();
-    let process = run.keeper().status().process;
-
     std::fs::write(&dialog, "").expect("it is a file");
     let start = Instant::now();
     while run.keeper().has_window() != Err(HostError::Busy) {
         assert!(start.elapsed() < LONGEST_WAIT, "it has no dialog");
     }
-    assert!(!window.menus().expect("it is there").is_empty());
+    (run, window, dialog)
+}
+
+/// Somebody left the plug-in's window to choose a file open, and the program
+/// saves, and closes the plug-in's window.
+#[cfg(windows)]
+fn a_dialog_of_a_plug_in_leaves_the_sound_alone(home: &Home) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut run, window, dialog) = with_a_dialog(home, folder.path());
+    let process = run.keeper().status().process;
+    assert!(is_visible(window));
     assert_eq!(run.keeper().save(), Err(HostError::Busy));
     for on in [false, true] {
         assert_eq!(run.keeper().set_plugin_on(0, on), Ok(()));
     }
     assert_eq!(run.keeper().close_window(0), Ok(()));
+    // Also a while after it.
+    let until = run.latencies.len() + 100;
+    run.until("the window is off the screen", |run| {
+        !is_visible(window) && run.latencies.len() >= until
+    });
     run.until_plugins();
 
+    let start = Instant::now();
     std::fs::remove_file(&dialog).expect("it was there");
     let has_window = loop {
         match run.keeper().has_window() {
-            Err(HostError::Busy) if start.elapsed() < 2 * LONGEST_WAIT => {}
+            Err(HostError::Busy) if start.elapsed() < LONGEST_WAIT => {}
             answer => break answer,
         }
     };
@@ -777,6 +803,30 @@ fn a_dialog_of_a_plug_in_leaves_the_sound_alone(home: &Home) {
     run.until_plugins();
     assert_eq!(run.keeper().status().process, process);
     assert!(run.failures().is_empty(), "{:?}", run.events);
+}
+
+/// It was too late once, and only the thread that is in the dialog could have it
+/// begin again.
+#[cfg(windows)]
+fn a_chain_without_sound_does_not_wait_for_a_dialog(home: &Home) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut run, _, dialog) = with_a_dialog(home, folder.path());
+    let start = Instant::now();
+    run.fail(stall(300), 1);
+    let failed = run.failures();
+    assert!(
+        matches!(
+            failed[..],
+            [Event::Failed {
+                how: Failure::Hung,
+                ..
+            }]
+        ),
+        "{failed:?}"
+    );
+    run.until_back(1);
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(dialog.exists());
 }
 
 /// The highest priority among the threads of `process`.

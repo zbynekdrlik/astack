@@ -192,11 +192,16 @@ fn a_plug_in_that_does_not_answer_is_not_waited_for_as_long_as_one_that_starts()
     let before = run.status(|status| status.process.is_some()).process;
     std::fs::write(&silent, "").expect("it is a file");
     let start = Instant::now();
-    assert!(run.keeper().save().is_err());
+    assert_eq!(run.keeper().save(), Err(HostError::Busy));
     let took = start.elapsed();
     assert!(took < Duration::from_secs(30), "{took:?}");
     std::fs::remove_file(&silent).expect("it is there");
-    run.status(|status| status.process.is_some() && status.process != before);
+    let saved = until("it answers again", || match run.keeper().save() {
+        Err(HostError::Busy) => None,
+        saved => Some(saved),
+    });
+    assert!(saved.is_ok(), "{saved:?}");
+    assert_eq!(run.keeper().status().process, before);
 }
 
 /// A process that its rack was just starting would wait for that one for ever

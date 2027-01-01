@@ -596,13 +596,13 @@ fn a_switch_does_not_make_a_hang_longer() {
     event(&mut own.chain, HANG, 1.0, 0.0, Duration::from_millis(50));
     let start = Instant::now();
     own.keeper.set_plugin_on(0, false).expect("it is taken");
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(5), "{took:?}");
-    let failed = own.keeper.events().find_map(|event| match event {
+    let failed = told(&own.keeper, |event| match event {
         Event::Failed { how, .. } => Some(how),
         _ => None,
     });
-    assert_eq!(failed, Some(Failure::Hung));
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert_eq!(failed, Failure::Hung);
     until_told(&own.keeper, |status| status.process.is_some());
     own.keeper.set_plugin_on(0, true).expect("it is there");
     until(&mut own.chain, 1.0, all(0.5));
@@ -1116,30 +1116,4 @@ fn until_free<T: PartialEq + std::fmt::Debug>(
             Err(error) => panic!("after {:?}: {error}", start.elapsed()),
         }
     }
-}
-
-/// The plug-ins got no sound any more when they were too late, and only the
-/// thread that is busy could have them begin again.
-#[test]
-fn a_chain_without_sound_does_not_wait_for_a_window() {
-    let mut own = opens();
-    let (keeper, chain) = (&own.keeper, &mut own.chain);
-    std::thread::scope(|scope| {
-        let opened = scope.spawn(|| keeper.open_window(0).map(|_| ()));
-        let opened = opened.join().expect("it comes back");
-        assert!(matches!(opened, Err(HostError::Busy)), "{opened:?}");
-    });
-    // So many blocks wait that one of them finds no place.
-    event(chain, stall(900), 1.0, 0.0, Duration::from_millis(1));
-    for _ in 0..1000 {
-        block(chain, 1.0, 0.0, Duration::ZERO);
-    }
-    // The window still does not come.
-    let how = told(keeper, |event| match event {
-        Event::Failed { how, .. } => Some(how),
-        _ => None,
-    });
-    assert_eq!(how, Failure::Hung);
-    until(chain, 1.0, all(0.125));
-    assert!(own.opening.exists());
 }
