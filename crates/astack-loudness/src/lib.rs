@@ -372,6 +372,78 @@ mod tests {
         assert_eq!(after(-40.5, 300, 0), None, "too quiet for a voice");
     }
 
+    /// A tone of 1 kHz, so many parts of 10 ms of each height in LUFS.
+    fn tones(parts: &[(usize, f64)]) -> Vec<f64> {
+        let tone = |&(parts, loud): &(usize, f64)| {
+            let high = 10_f64.powf(loud / 20.0);
+            (0..parts * 480).map(move |k| high * (TAU * k as f64 / 48.0).sin())
+        };
+        parts.iter().flat_map(tone).collect()
+    }
+
+    fn words(parts: &[(usize, f64)]) -> Option<f64> {
+        let mut window = LoudnessWindow::new(48_000);
+        let sound = tones(parts);
+        window.feed(&sound, &sound);
+        window.words()
+    }
+
+    #[track_caller]
+    fn near(is: Option<f64>, wanted: f64, by: f64) {
+        let is = is.unwrap();
+        assert!((is - wanted).abs() < by, "{is}, not {wanted}");
+    }
+
+    #[test]
+    fn words_are_as_loud_as_the_standard_says() {
+        // Words of 1.2 s with 0.9 s between them, whoever speaks how loud.
+        for loud in [-12.0, -23.0, -35.0, -50.0] {
+            let mut window = LoudnessWindow::new(48_000);
+            let mut reference = EbuR128::new(2, 48_000, Mode::I).unwrap();
+            let sound = tones(&[(120, loud), (90, loud - 40.0)].repeat(20));
+            let (mut energy, mut seconds) = (0.0, 0.0);
+            for second in sound.chunks_exact(48_000) {
+                window.feed(second, second);
+                reference.add_frames_planar_f64(&[second, second]).unwrap();
+                if let Some(words) = window.words() {
+                    energy += 10_f64.powf(words / 10.0);
+                    seconds += 1.0;
+                }
+            }
+            let is = 10.0 * f64::log10(energy / seconds);
+            near(Some(is), reference.loudness_global().unwrap(), 0.1);
+        }
+    }
+
+    #[test]
+    fn what_is_ten_under_the_words_is_a_pause() {
+        near(words(&[(300, -20.0)]), -20.0, 0.01);
+        // The gate lies 10 LU under the mean, which the softer half lowers by 2.6.
+        near(words(&[(150, -20.0), (150, -34.0)]), -20.6, 0.1);
+        let soft = words(&[(150, -20.0), (150, -28.0)]);
+        near(soft, -22.3, 0.1);
+        assert_eq!(words(&[(299, -20.0)]), None, "three seconds are not full");
+    }
+
+    #[test]
+    fn a_thump_in_a_pause_is_not_as_loud_as_words() {
+        // 50 ms are in 44 of the blocks, which count as 100.
+        let thump = [(150, -60.0), (5, 0.0), (145, -60.0)];
+        near(words(&thump), -13.0, 0.3);
+        // A word of 1.2 s counts in full, but for its ends.
+        near(words(&[(90, -60.0), (120, -20.0), (90, -60.0)]), -20.9, 0.2);
+    }
+
+    #[test]
+    fn in_silence_there_are_no_words() {
+        assert_eq!(words(&[(300, f64::NEG_INFINITY)]), None);
+        assert_eq!(words(&[(300, -71.0)]), None);
+        near(words(&[(300, -69.0)]), -69.0, 0.1);
+        // What is under -70 LUFS does not lower the mean either.
+        near(words(&[(200, -62.0), (100, -71.0)]), -62.0, 0.5);
+        assert_eq!(LoudnessWindow::new(0).words(), None);
+    }
+
     #[test]
     fn a_broken_sample_counts_as_silence() {
         let (left, right) = sound(48_000, 4 * 48_000);
