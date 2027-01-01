@@ -511,6 +511,56 @@ mod tests {
         assert_eq!(rig.take(3, Duration::ZERO), [0.0; 3]);
     }
 
+    /// As long as their delay has not filled, what comes of the plug-ins belongs to
+    /// something else.
+    #[test]
+    fn what_was_inside_before_a_gap_is_not_heard() {
+        let mut rig = Rig::new(480);
+        rig.block(480, ALWAYS);
+        rig.block(480, 479);
+        let heard = rig.block(480, 479);
+        assert_eq!(heard[0], 0.0, "the dry sound is not here yet");
+        for _ in 0..20 {
+            rig.block(480, 479);
+        }
+        let heard = rig.block(480, 479);
+        assert_eq!(heard[0], tone(rig.frame - FRAMES - 480));
+        rig.block(480, 480);
+        let heard = rig.block(480, 480);
+        assert!((heard[0] - tone(rig.frame - FRAMES - 480) / 2.0).abs() < 1e-6);
+    }
+
+    /// A second is the longest delay, and the longest rest.
+    #[test]
+    fn the_dry_sound_waits_for_a_second_at_most() {
+        let mut rig = Rig::new(u64::MAX);
+        assert_eq!(rig.chain.latency(), 48_000);
+        assert_eq!(rig.chain.patience.second, 750);
+        let mut heard = Vec::new();
+        for _ in 0..800 {
+            rig.hand(FRAMES);
+            heard = rig.take(FRAMES, Duration::ZERO);
+        }
+        for (at, heard) in heard.iter().enumerate() {
+            assert_eq!(*heard, tone(rig.frame - FRAMES + at - 48_000));
+        }
+    }
+
+    #[test]
+    fn after_a_restart_nothing_of_before_is_heard() {
+        let mut rig = Rig::new(480);
+        for _ in 0..20 {
+            rig.block(480, ALWAYS);
+        }
+        rig.hand(FRAMES);
+        rig.chain.restart();
+        assert_eq!(rig.take(FRAMES, Duration::ZERO), [0.0; FRAMES]);
+        for _ in 0..7 {
+            rig.hand(FRAMES);
+            assert_eq!(rig.take(FRAMES, Duration::ZERO), [0.0; FRAMES]);
+        }
+    }
+
     /// Plug-ins that hang have all lanes full of what they never did.
     #[test]
     fn after_eight_blocks_nobody_waits_for_who_does_nothing() {

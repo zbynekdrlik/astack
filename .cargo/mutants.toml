@@ -10,11 +10,17 @@ exclude_globs = [
   "crates/astack-host/src/rack/**",
   "crates/astack-host/src/bin/**",
   "crates/astack-host/src/{chain,here,keeper,lib,live,room,state,steady,way}.rs",
+  # The gate runs on Linux.
+  "crates/astack-host/src/direct/bell/{windows,other}.rs",
   # What only a window of Windows shows; tests/window.rs looks at one there.
   "crates/astack-window/src/windows/**",
 ]
 additional_cargo_test_args = ["-E", "not (package(astack-host) and binary(live))"]
 exclude_re = [
+  # Two halves of a word that share no bit.
+  "replace \\| with \\^ in bits",
+  # More room for the dry sound than it needs is heard by nobody.
+  "replace \\+ with \\* in DirectChain::enter",
   # Whether a filter's rest of 1e-30 counts as nothing changes the speed only.
   "replace < with (<=|==) in flush",
   # An equal peak replaces itself.
