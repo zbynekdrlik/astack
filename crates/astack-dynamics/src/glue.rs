@@ -8,7 +8,8 @@
 //! a loud passage slowly. The numbers were measured on renders of Live 12 at
 //! 96 kHz; `goldens/README.md` says how near it is. At 48 kHz it
 //! sounds the same, but for a steady tone whose wave is a small whole number of
-//! samples: they miss its peaks, and it comes out up to 0.6 dB off.
+//! samples: they miss its peaks, and it comes out up to 0.6 dB off at 8 kHz, and
+//! up to 2 dB at 12 kHz, as its phase is.
 //!
 //! What was not measured cannot be set: the ratio is 4 to 1, and there are two
 //! attacks and two releases.

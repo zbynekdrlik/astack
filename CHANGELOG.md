@@ -6,7 +6,7 @@ Each release says here whether the sound of a part changed and what an applicati
 
 No sound changes. Two compressors for a sum come in, made after Ableton Live's own (#35).
 
-- `Glue`: as Live's Glue Compressor. It is the circuit that Live's is: the level is taken behind the compression and the soft clip. On renders of Live 12 at 96 kHz it is at most 0.13 dB from it, in stretches of 20 ms. At 48 kHz it sounds the same, but for a steady tone whose wave is a small whole number of samples (8 or 12 kHz), which comes out up to 0.6 dB off. What was not measured cannot be set: the ratio is 4 to 1, the attack 1 or 30 ms, the release 0.6 s or automatic.
+- `Glue`: as Live's Glue Compressor. It is the circuit that Live's is: the level is taken behind the compression and the soft clip. On renders of Live 12 at 96 kHz it is at most 0.13 dB from it, in stretches of 20 ms. At 48 kHz it sounds the same, but for a steady tone whose wave is a small whole number of samples, which comes out up to 0.6 dB off at 8 kHz and up to 2 dB at 12 kHz, as its phase is. What was not measured cannot be set: the ratio is 4 to 1, the attack 1 or 30 ms, the release 0.6 s or automatic.
 - `Multiband`: as Live's Multiband Dynamics with the soft knee and its level taken as power. Three bands, each lowered over its upper threshold and raised under its lower one. On renders of Live 12 it is at most 0.09 dB from it. The ratios are the numbers that Live's file of a set has: -0.75 is 4 to 1.
 - Both state no delay, as in Live, and take a few hundredths of the time of a block of 128 frames at 96 kHz.
 
