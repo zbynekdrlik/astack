@@ -1046,4 +1046,17 @@ mod tests {
         assert_eq!(kind(&hung), Failure::Hung);
         assert_eq!(kind(&plughost::Error::Protocol), Failure::Unusable);
     }
+
+    #[test]
+    fn nobody_is_blamed_when_it_may_have_been_either() {
+        assert!(differ([Some(1), Some(0)]));
+        for known in [
+            [Some(1), Some(1)],
+            [Some(1), None],
+            [None, Some(1)],
+            [None; 2],
+        ] {
+            assert!(!differ(known), "{known:?}");
+        }
+    }
 }
