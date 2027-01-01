@@ -36,6 +36,13 @@ const HIT_COUNTS: f64 = 2.0;
 const SILENCE: f64 = -120.0;
 /// From this loudness on, over 400 ms, somebody speaks or sings, in LUFS.
 const VOICE: f64 = -40.0;
+/// The gates of the standard: this loudness and under it is nothing, in LUFS,
+/// and what has less than a tenth of the mean energy is a pause.
+const NOTHING_SAID: f64 = -70.0;
+const PAUSE: f64 = 0.1;
+/// Words in fewer blocks than this count as if they were in so many, so that a
+/// thump in a pause is not as loud as speech.
+const FEW: u32 = 100;
 /// Filter states below this are zero; smaller numbers are slow.
 const NOTHING: f64 = 1e-30;
 
@@ -102,6 +109,10 @@ fn flush(x: f64) -> f64 {
 /// A broken sample, which would stay in the filters, is none.
 fn whole(x: f64) -> f64 {
     if x.abs() <= LIMIT { x } else { 0.0 }
+}
+
+fn is_over(value: f64, gate: f64) -> bool {
+    value.max(gate) != gate
 }
 
 /// Measures the loudness of one stereo sound over the last 400 ms and over the
@@ -192,6 +203,47 @@ impl LoudnessWindow {
             (count + 1, sum + energy)
         });
         (count >= SHORT_TERM / 3).then(|| self.mean(energy, count))
+    }
+
+    /// Of the words in the last three seconds, in LUFS, as loud as BS.1770 says
+    /// of a whole programme: of its blocks of 400 ms those at -70 LUFS and under
+    /// and those more than 10 LU under the mean are left out. So speech with its
+    /// pauses has the loudness that is measured of it afterwards, which
+    /// [`LoudnessWindow::short_term`] lies under by half a LU to three. Less than
+    /// a second of sound counts as if it lasted one. `None` before there was so
+    /// much, and for silence.
+    ///
+    /// Unlike for [`LoudnessWindow::voice`] it does not matter how loud somebody
+    /// speaks; whether anybody does it does not say.
+    #[must_use]
+    pub fn words(&self) -> Option<f64> {
+        let blocks = self.blocks();
+        let heard = || {
+            let blocks = blocks.iter().copied();
+            blocks.filter(|energy| is_over(self.mean(*energy, MOMENTARY), NOTHING_SAID))
+        };
+        let sum = |gate: f64| {
+            let words = heard().filter(|energy| is_over(*energy, gate));
+            words.fold((0.0, 0), |(sum, count), energy| (sum + energy, count + 1))
+        };
+        let (all, count) = sum(0.0);
+        let (words, many) = sum(PAUSE * all / f64::from(count));
+        let loud = self.mean(words / f64::from(many.max(FEW)), MOMENTARY);
+        (self.whole == SHORT_TERM && many > 0).then_some(loud)
+    }
+
+    /// The energy of each 400 ms in the last three seconds, one from every part
+    /// on, the newest first. Behind the last whole one there is silence.
+    fn blocks(&self) -> [f64; SHORT_TERM] {
+        let mut blocks = [0.0; SHORT_TERM];
+        let mut energy: f64 = self.newest().take(MOMENTARY - 1).sum();
+        let ends = self.newest().skip(MOMENTARY - 1);
+        for ((block, newest), oldest) in blocks.iter_mut().zip(self.newest()).zip(ends) {
+            energy += oldest;
+            *block = energy;
+            energy -= newest;
+        }
+        blocks
     }
 
     /// Over the last 400 ms, in LUFS, as it is without a single hit: a clap, a
@@ -370,6 +422,78 @@ mod tests {
         assert_eq!(after(-20.0, 100, 250), None, "it was too long ago");
         near(after(-39.5, 300, 0), -39.5);
         assert_eq!(after(-40.5, 300, 0), None, "too quiet for a voice");
+    }
+
+    /// A tone of 1 kHz, so many parts of 10 ms of each height in LUFS.
+    fn tones(parts: &[(usize, f64)]) -> Vec<f64> {
+        let tone = |&(parts, loud): &(usize, f64)| {
+            let high = 10_f64.powf(loud / 20.0);
+            (0..parts * 480).map(move |k| high * (TAU * k as f64 / 48.0).sin())
+        };
+        parts.iter().flat_map(tone).collect()
+    }
+
+    fn words(parts: &[(usize, f64)]) -> Option<f64> {
+        let mut window = LoudnessWindow::new(48_000);
+        let sound = tones(parts);
+        window.feed(&sound, &sound);
+        window.words()
+    }
+
+    #[track_caller]
+    fn near(is: Option<f64>, wanted: f64, by: f64) {
+        let is = is.unwrap();
+        assert!((is - wanted).abs() < by, "{is}, not {wanted}");
+    }
+
+    #[test]
+    fn words_are_as_loud_as_the_standard_says() {
+        // Words of 1.2 s with 0.9 s between them, whoever speaks how loud.
+        for loud in [-12.0, -23.0, -35.0, -50.0] {
+            let mut window = LoudnessWindow::new(48_000);
+            let mut reference = EbuR128::new(2, 48_000, Mode::I).unwrap();
+            let sound = tones(&[(120, loud), (90, loud - 40.0)].repeat(20));
+            let (mut energy, mut seconds) = (0.0, 0.0);
+            for second in sound.chunks(48_000) {
+                window.feed(second, second);
+                reference.add_frames_planar_f64(&[second, second]).unwrap();
+                if let Some(words) = window.words() {
+                    energy += 10_f64.powf(words / 10.0);
+                    seconds += 1.0;
+                }
+            }
+            let is = 10.0 * f64::log10(energy / seconds);
+            near(Some(is), reference.loudness_global().unwrap(), 0.25);
+        }
+    }
+
+    #[test]
+    fn what_is_ten_under_the_words_is_a_pause() {
+        near(words(&[(300, -20.0)]), -20.0, 0.01);
+        // The gate lies 10 LU under the mean, which the softer half lowers by 2.6.
+        near(words(&[(150, -20.0), (150, -34.0)]), -20.6, 0.1);
+        let soft = words(&[(150, -20.0), (150, -28.0)]);
+        near(soft, -22.3, 0.1);
+        assert_eq!(words(&[(299, -20.0)]), None, "three seconds are not full");
+    }
+
+    #[test]
+    fn a_thump_in_a_pause_is_not_as_loud_as_words() {
+        // 50 ms are in 44 of the blocks, which count as 100.
+        let thump = [(150, -60.0), (5, 0.0), (145, -60.0)];
+        near(words(&thump), -13.0, 0.3);
+        // A word of 1.2 s counts in full, but for its ends.
+        near(words(&[(90, -60.0), (120, -20.0), (90, -60.0)]), -21.1, 0.1);
+    }
+
+    #[test]
+    fn in_silence_there_are_no_words() {
+        assert_eq!(words(&[(300, f64::NEG_INFINITY)]), None);
+        assert_eq!(words(&[(300, -71.0)]), None);
+        near(words(&[(300, -69.0)]), -69.0, 0.1);
+        // What is under -70 LUFS does not lower the mean either.
+        near(words(&[(200, -62.0), (100, -71.0)]), -62.0, 0.5);
+        assert_eq!(LoudnessWindow::new(0).words(), None);
     }
 
     #[test]

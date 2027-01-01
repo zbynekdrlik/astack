@@ -29,6 +29,6 @@ fn measuring_does_not_allocate() {
     allocation_free(|| {
         window.feed(&sound, &sound);
         assert!(window.momentary().is_some() && window.short_term().is_some());
-        assert!(window.voice().is_some());
+        assert!(window.voice().is_some() && window.words().is_some());
     });
 }

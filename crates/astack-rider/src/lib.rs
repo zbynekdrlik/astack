@@ -9,6 +9,10 @@
 //! hand is the application's matter too.
 //!
 //! Speech and music have a range each, not a number. Within it nothing moves.
+//! The range of speech is that of EBU R 128 when it is told the loudness of the
+//! words (`LoudnessWindow::words` of `astack-loudness`). The short-term loudness
+//! has the pauses in it, and who is led by that ends louder by half a LU to
+//! three, each speaker by another amount.
 //!
 //! - **Speech** is judged by its last 30 seconds, gaps between the words left
 //!   out, and led back at 0.2 dB a second up and 0.3 down. When it begins after
@@ -63,6 +67,9 @@ const LOUDEST: f64 = 0.0;
 /// After a change the loudness of three seconds holds the sound before it for
 /// so many.
 const SETTLES: u32 = 2;
+/// So many more of speech right after a sound: a rest of it is as loud in the
+/// words of somebody soft as it was, and they are gaps beside it.
+const REST: u32 = 1;
 /// After so many seconds of nothing the same kind begins anew.
 const AWAY: u32 = 5;
 /// The pace towards a new sound, in dB a second.
@@ -172,6 +179,8 @@ pub struct Rider {
     /// What was told last, and how many seconds are still to be left out.
     told: Option<Kind>,
     settles: u32,
+    /// How loud the newest second was.
+    newest: f64,
     /// The kind that is followed, how many seconds of it counted, and for how
     /// many nothing was told since.
     last: Option<Kind>,
@@ -198,6 +207,7 @@ impl Rider {
             music: Lasting::new(),
             told: None,
             settles: 0,
+            newest: f64::NEG_INFINITY,
             last: None,
             lasts: 0,
             away: 0,
@@ -239,18 +249,23 @@ impl Rider {
 
     /// To be called once a second. Takes what is happening, nothing for what
     /// should not move the gain (applause, a video, all muted), and the
-    /// loudness of the last three seconds (short-term) before the gain, in
-    /// LUFS. Gives the gain in dB.
+    /// loudness of the last three seconds before the gain, in LUFS: of speech
+    /// that of its words, of music the short-term one. Gives the gain in dB.
     ///
     /// After a change the first two seconds are left out, as that loudness still
-    /// holds the sound before it; a flicker as short as that changes nothing. Somebody
-    /// who is softer than the one before is told apart only by what is between
-    /// them, so a silence should be told as nothing.
+    /// holds the sound before it; a flicker as short as that changes nothing. Of
+    /// speech right after a sound that was louder than this speaker, or before
+    /// somebody new, it is three, as a rest of that would count as the speaker.
+    ///
+    /// Somebody who is softer than the one before is told apart only by what is
+    /// between them, so a silence should be told as nothing.
     pub fn second(&mut self, kind: Option<Kind>, loudness: f64) -> f64 {
         if self.told != kind {
             self.told = kind;
-            self.settles = SETTLES;
+            let has_rest = kind == Some(Kind::Speech) && self.was_louder();
+            self.settles = SETTLES + if has_rest { REST } else { 0 };
         }
+        self.newest = loudness;
         let settled = self.settles == 0;
         self.settles = self.settles.saturating_sub(1);
         if kind.is_none() {
@@ -262,6 +277,18 @@ impl Rider {
             self.follow(kind, loudness);
         }
         self.gain
+    }
+
+    /// Whether the newest second was louder than the speaker who may go on now,
+    /// or heard at all when that is somebody new.
+    fn was_louder(&self) -> bool {
+        let goes_on = self.last == Some(Kind::Speech) && self.away < AWAY;
+        let speaker = if goes_on {
+            self.speech.speech(u32::MAX, LOUDEST)
+        } else {
+            PAUSE
+        };
+        self.newest > speaker.max(PAUSE)
     }
 
     fn follow(&mut self, kind: Kind, loudness: f64) {
