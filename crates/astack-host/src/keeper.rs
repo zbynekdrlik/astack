@@ -1091,6 +1091,14 @@ mod tests {
                 drop(held);
                 assert_eq!(events.recv().expect("it is told"), event);
                 assert_eq!(lock(&status).process, process, "{event}");
+                let rests = matches!(
+                    event,
+                    Event::Failed {
+                        how: Failure::TooSlow,
+                        ..
+                    }
+                );
+                assert_eq!(lock(&status).resting, rests, "{event}");
             });
         }
         assert_eq!(lock(&status).latency, 3);
