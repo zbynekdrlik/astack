@@ -429,3 +429,47 @@ fn settings_go_through_json_and_back() {
         multiband()
     );
 }
+
+/// What is left of a sound far over full scale, as a broken device gives it. A
+/// mixer lets up to +120 dB through to here.
+#[test]
+fn however_loud_a_sound_is_it_is_only_lowered_and_then_over() {
+    fn check<D: Sum>(settings: &D::Settings) {
+        for rate in [44_100, 48_000, 96_000] {
+            let second = rate as usize;
+            for loud_db in [30.0, 62.0, 90.0, 110.0, 120.0] {
+                let level = 10_f64.powf(loud_db / 20.0);
+                let held = vec![level; second / 20];
+                for loud in [held, tone(8_000.0, level, rate, second / 20), vec![level]] {
+                    let mut device = D::made(settings, rate);
+                    let heard = run(&mut device, &loud);
+                    let most = heard.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
+                    assert!(
+                        heard.iter().all(|x| x.is_finite()),
+                        "{loud_db} dB at {rate}"
+                    );
+                    // The crossovers alone let some of a step get over itself.
+                    assert!(most <= 2.0 * level, "{most} of {level} at {rate}");
+                    // In a mixer that hears something broken.
+                    device.restart();
+                    let quiet = tone(1_000.0, 0.02, rate, 6 * second);
+                    let after = run(&mut device, &quiet);
+                    assert!(after.iter().all(|x| x.is_finite() && x.abs() < 0.03));
+                    let (after, quiet) = (&after[5 * second..], &quiet[5 * second..]);
+                    near(rms_db(after), rms_db(quiet), 0.01);
+                }
+            }
+        }
+    }
+    let low = GlueSettings {
+        threshold_db: -30.0,
+        ..glue()
+    };
+    check::<Glue>(&low);
+    check::<Multiband>(&multiband());
+    // The loudest a number can be is not for ever either.
+    let mut device = Multiband::made(&multiband(), RATE);
+    run(&mut device, &[f64::MAX, -f64::MAX, f64::MAX]);
+    let after = run(&mut device, &tone(1_000.0, 0.02, RATE, 3_000 * MS));
+    assert!(after.iter().all(|x| x.is_finite()));
+}
