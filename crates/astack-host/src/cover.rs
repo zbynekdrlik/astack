@@ -148,9 +148,10 @@ impl Cover {
                                 }
                                 sound
                             }
-                            (true, false) => sound + (dry * level - sound) * share,
+                            // Here they are not wanted, so the level is 1.
+                            (true, false) => sound + (dry - sound) * share,
                             (false, true) => dry * was + (sound - dry * was) * share,
-                            (false, false) => dry * (was + (level - was) * share),
+                            (false, false) => dry * (was + (1.0 - was) * share),
                         }
                     }
                     None => dry * level + step * (1.0 - share),
