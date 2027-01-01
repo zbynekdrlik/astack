@@ -44,6 +44,7 @@ exclude_re = [
   # side these are.
   "replace > with >= in Lasting<N>::without_gaps",
   "replace (<|>) with (<=|>=) in Rider::music",
-  # A last step of exactly the size that is small enough.
-  "replace < with <= in Circuit::next",
+  # A last step of exactly the size that is small enough, and one of nothing,
+  # which is the last one either way.
+  "replace (<|>) with (<=|>=) in Circuit::next",
 ]

@@ -99,7 +99,7 @@ fn near(is: f64, wanted: f64, by: f64) {
 
 #[test]
 fn the_rate_of_the_sound_makes_no_difference() {
-    // To the glue it does in the treble, where few samples make a wave.
+    // To the glue it does for a tone whose wave is just a few samples.
     for rate in [44_100, 48_000, 192_000] {
         for level in [-30.0, -18.0, -6.0] {
             let wanted = changes(&mut Glue::made(&glue(), RATE), 1_000.0, level, RATE);
@@ -471,6 +471,11 @@ fn however_loud_a_sound_is_it_is_only_lowered_and_then_over() {
         ..glue()
     };
     check::<Glue>(&low);
+    // Over the clip more sound does not pull more.
+    check::<Glue>(&GlueSettings {
+        soft_clip: true,
+        ..low
+    });
     check::<Multiband>(&multiband());
     // The loudest a number can be is not for ever either.
     let mut device = Multiband::made(&multiband(), RATE);

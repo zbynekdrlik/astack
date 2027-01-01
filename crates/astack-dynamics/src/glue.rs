@@ -6,9 +6,9 @@
 //! attack is the faster the further a sound is over the threshold, and the
 //! automatic release, two capacitors in a row, gives a short peak back soon and
 //! a loud passage slowly. The numbers were measured on renders of Live 12 at
-//! 96 kHz; `goldens/README.md` says how near it is. At 48 kHz few samples make
-//! a wave of the treble, and a level that is taken of them misses its peaks: a
-//! tone of 8 kHz comes out up to 0.6 dB off, one of 1 kHz as at 96 kHz.
+//! 96 kHz; `goldens/README.md` says how near it is. At 48 kHz it
+//! sounds the same, but for a steady tone whose wave is a small whole number of
+//! samples: they miss its peaks, and it comes out up to 0.6 dB off.
 //!
 //! What was not measured cannot be set: the ratio is 4 to 1, and there are two
 //! attacks and two releases.
@@ -41,7 +41,8 @@ const LOW_PASS_HZ: f64 = 14_175.0;
 const MOST_DB: f64 = -0.5;
 const BEND: f64 = 0.15;
 /// How often the circuit is solved for a frame at most, and the diode in each.
-/// Three are enough for music; the others are for a sound far over full scale.
+/// About four are enough for music; the others are for a sound far over full
+/// scale.
 const ROUNDS: usize = 40;
 const DIODE_ROUNDS: usize = 6;
 /// It is solved when the charge moves the gain by less than so many dB.
@@ -180,18 +181,20 @@ impl Circuit {
     }
 
     /// The gain for the next frame `sound`. `heard` is what the level is taken
-    /// of, when so much comes out of the compression.
+    /// of, when so much comes out of the compression, and how much that grows
+    /// with it.
     ///
     /// The more charges the capacitors, the less comes out and the less charges
-    /// them. So one charge fits itself. It is looked for from where it was, in
-    /// steps that are never too long upwards: too much charge would come back as
-    /// a gain over one.
+    /// them. So one charge fits itself. It is looked for from where it was, by
+    /// how much all that changes with it, and between the charges that were too
+    /// little and too much: one that is too much would come back as a gain over
+    /// one.
     fn next(
         &mut self,
         sound: [f64; 2],
         threshold: f64,
         speeds: &Speeds,
-        heard: impl Fn(f64) -> f64,
+        heard: impl Fn(f64) -> (f64, f64),
     ) -> f64 {
         let held: f64 = self.cells.iter().map(|cell| cell.holds).sum();
         let (half, p) = (self.frame_ms / 2.0, self.low_pass);
@@ -210,21 +213,32 @@ impl Circuit {
 
         let mut charge = self.charge;
         let mut over = self.under;
+        let (mut little, mut much) = (-1.0, f64::INFINITY);
         for _ in 0..ROUNDS {
             let gain = (-(least_lowers + charge * more_lowers) * DB).exp();
             let mut steepest = 0.0_f64;
             for ((over, under), x) in over.iter_mut().zip(self.under).zip(sound) {
                 let level = x * gain;
-                *over = (heard(level) - under) / (1.0 + self.high_pass);
-                steepest = steepest.max(level.abs());
+                let (heard, grows) = heard(level);
+                *over = (heard - under) / (1.0 + self.high_pass);
+                steepest = steepest.max(level.abs() * grows);
             }
             let pulls = over.map(|x| PULL * (x.abs() / threshold - ONSET));
             let (fits, grows) = self.charge(pulls, least + charge * more, speeds.attack_ms);
             let falls = more + PULL / threshold * steepest * DB * more_lowers;
             let step = (fits - charge) / (1.0 + grows * falls);
+            if step > 0.0 {
+                little = charge;
+            } else {
+                much = charge;
+            }
+            let before = charge;
             charge = (charge + step).max(0.0);
-            if step.abs() * more < NEAR_DB {
+            if (charge - before).abs() * more < NEAR_DB {
                 break;
+            }
+            if charge <= little || charge >= much {
+                charge = f64::midpoint(little.max(0.0), much);
             }
         }
         for (under, over) in self.under.iter_mut().zip(over) {
@@ -243,13 +257,14 @@ impl Circuit {
     }
 }
 
-/// The soft clip.
-fn clip(x: f64, most: f64) -> f64 {
+/// The soft clip: what comes out for `x`, and how much that grows with it.
+fn clip(x: f64, most: f64) -> (f64, f64) {
     // How far it is through the bend. There it rises ever less: by 1 at its
     // beginning, by 0 at its end.
     let way = ((x.abs() - most) / (2.0 * BEND) + 0.5).clamp(0.0, 1.0);
     let bent = most - BEND + 2.0 * BEND * (way - way.powi(3) + way.powi(4) / 2.0);
-    bent.min(x.abs()).copysign(x)
+    let grows = 1.0 - 3.0 * way.powi(2) + 2.0 * way.powi(3);
+    (bent.min(x.abs()).copysign(x), grows)
 }
 
 /// A compressor for a sum; one gain for both sides, and no delay.
@@ -319,18 +334,21 @@ impl Insert for Glue {
                 self.threshold = gain(self.threshold_db.tick());
             }
             let (after, clips, most) = (self.after.tick(), self.clips.tick(), self.most);
-            // What comes out for `x` behind the compression.
+            // What comes out for `x` behind the compression, and how much that
+            // grows with what comes in there.
             let out = |x: f64| {
                 let x = x * after;
-                x + (clip(x, most) - x) * clips
+                let (clipped, grows) = clip(x, most);
+                (x + (clipped - x) * clips, 1.0 + (grows - 1.0) * clips)
             };
             let whole = [sane(*l), sane(*r)];
-            let lowers = self
-                .circuit
-                .next(whole, self.threshold, &self.speeds, |x| out(x) / after);
+            let lowers = self.circuit.next(whole, self.threshold, &self.speeds, |x| {
+                let (x, grows) = out(x);
+                (x / after, grows)
+            });
             let part = self.share.part(lowers);
             for x in [l, r] {
-                *x += (out(*x * lowers) - *x) * part;
+                *x += (out(*x * lowers).0 - *x) * part;
             }
         }
     }
@@ -362,21 +380,21 @@ mod tests {
     use super::*;
 
     /// How often the circuit is solved for a frame of a sound at `level`, on
-    /// average and at most.
-    fn rounds(attack: GlueAttack, level: f64, clips: bool) -> (f64, usize) {
+    /// average and at most; with the soft clip behind a gain when there is one.
+    fn rounds(attack: GlueAttack, level: f64, clips_after: Option<f64>) -> (f64, usize) {
         let speeds = Speeds::of(attack, GlueRelease::Auto);
+        let threshold = if clips_after.is_some() { 0.01 } else { 0.1 };
         let mut circuit = Circuit::new(96_000);
         let (mut all, mut most, frames) = (0, 0, 9_600);
         for k in 0..frames {
             let x = level * (f64::from(k) * 0.7).sin();
             let heard = core::cell::Cell::new(0);
-            circuit.next([x, 0.9 * x], if clips { 0.01 } else { 0.1 }, &speeds, |x| {
+            circuit.next([x, 0.9 * x], threshold, &speeds, |x| {
                 heard.set(heard.get() + 1);
-                if clips {
-                    clip(63.0 * x, 0.94) / 63.0
-                } else {
-                    x
-                }
+                clips_after.map_or((x, 1.0), |after| {
+                    let (x, grows) = clip(x * after, 0.94);
+                    (x / after, grows)
+                })
             });
             // Once for each side.
             let rounds = heard.get() / 2;
@@ -388,19 +406,22 @@ mod tests {
     /// The steps lead to the same charge when they are too short, but later.
     #[test]
     fn it_is_solved_in_few_rounds() {
-        for (attack, level, clips, wanted, longest) in [
-            (GlueAttack::Ms1, 0.05, false, 1.0, 1),
-            (GlueAttack::Ms1, 0.5, false, 2.214, 4),
-            (GlueAttack::Ms1, 1.0, false, 2.252, 4),
-            (GlueAttack::Ms1, 100.0, false, 2.450, 6),
-            (GlueAttack::Ms1, 1e6, false, 1.713, 15),
-            (GlueAttack::Ms30, 1.0, false, 2.011, 3),
-            (GlueAttack::Ms30, 1e6, false, 2.105, 10),
-            (GlueAttack::Ms1, 3.0, true, 4.0, 15),
-            (GlueAttack::Ms1, 100.0, true, 4.0, 15),
-            (GlueAttack::Ms1, 1e6, true, 4.0, 15),
+        let (quick, slow) = (GlueAttack::Ms1, GlueAttack::Ms30);
+        for (attack, level, clips_after, wanted, longest) in [
+            (quick, 0.05, None, 1.0, 1),
+            (quick, 0.5, None, 2.214, 4),
+            (quick, 1.0, None, 2.252, 4),
+            (quick, 100.0, None, 2.450, 6),
+            (quick, 1e6, None, 1.713, 15),
+            (slow, 1.0, None, 2.011, 3),
+            (slow, 1e6, None, 2.105, 10),
+            (quick, 1.0, Some(4.0), 2.340, 4),
+            (quick, 3.0, Some(63.0), 2.016, 3),
+            (quick, 1e6, Some(63.0), 2.0, 3),
+            (quick, 1e3, Some(0.0158), 2.090, 11),
+            (slow, 1e5, Some(0.0158), 2.156, 4),
         ] {
-            let (mean, most) = rounds(attack, level, clips);
+            let (mean, most) = rounds(attack, level, clips_after);
             assert!(mean < 1.005 * wanted, "{mean} for {attack:?} at {level}");
             assert!(most <= longest, "{most} for {attack:?} at {level}");
         }
