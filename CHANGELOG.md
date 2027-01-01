@@ -2,6 +2,17 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.25.0
+
+No sound changes. A limiter for a sum comes in, made after Ableton Live's own (#54).
+
+- `SumLimiter`: as Live's Limiter with its automatic release and its shortest look-ahead, one gain for both sides. Its settings are a gain in front and a ceiling. On a render of Live 12 at 96 kHz what is left over is 66 dB under the sound, and it is at most 0.01 dB from it, in stretches of 20 ms.
+- It delays by 1.33 ms, 128 frames at 96 kHz as Live does, and states that as its latency. Switched off it lets the sound through with the same delay.
+- The ceiling is that of the samples, as in Live. Between them a sound can be higher; `TruePeakLimiter` is for that.
+- What was not measured cannot be set: a release of a fixed time, a longer look-ahead, the other modes, maximise, and the links between the sides.
+
+What to do: nothing. For a chain of Live's Glue Compressor, Multiband Dynamics and Limiter take `Glue`, `Multiband` and `SumLimiter`.
+
 ## 0.24.0
 
 - `Keeper::set(slot, which, at)` holds a setting of a plug-in at a value, by its title or its number (#49). The plug-in has it within a few blocks, and so has every process that is started again, whatever was saved. It waits for nobody, not even for a plug-in that loads or opens its window, so that whoever mutes a microphone can tell a plug-in with it. A title that the plug-in does not have is an error that says so (`HostError::NoSetting`), and so is one that two settings have (`HostError::ManySettings`). Behind a door that was opened at once the settings are not known before the plug-ins were loaded: until then everything is taken, and what the plug-in turns out not to have is told as `Event::NotSet`. A `turn` of the same setting afterwards is the newer will, and it is not held any more.
