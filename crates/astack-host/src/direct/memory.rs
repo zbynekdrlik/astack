@@ -168,12 +168,14 @@ const DOOR: &str = "astack-door-";
 pub(super) struct Made {
     door: PathBuf,
     guard: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Drop for Made {
     fn drop(&mut self) {
         remove(&self.door, &self.guard);
+        // As with the file of the door, so that the next one can do it at once.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -215,7 +217,7 @@ fn create_in(folder: &Path, size: u64) -> io::Result<Made> {
     let made = Made {
         door,
         guard: guard.keep()?,
-        _lock: lock,
+        lock,
     };
     file.write_all(&vec![0; usize::try_from(size).map_err(io::Error::other)?])?;
     Ok(made)

@@ -340,7 +340,11 @@ impl Chain {
         if let Some(place) = places.off.iter().find(|place| **place >= plugins.len()) {
             return Err(HostError::no_place(*place).into());
         }
-        let scanner = Scanner::without_cache(application);
+        // Sound may be there already beside which it looks into the files. Of the
+        // other variables one has the door, which is not for it.
+        let mut environment = options.environment.clone();
+        environment.retain(|(name, _)| name == room::VARIABLE);
+        let scanner = Scanner::without_cache(application).environment(environment);
         let mut slots = Vec::with_capacity(plugins.len());
         let mut names = Vec::with_capacity(plugins.len());
         for (place, plugin) in plugins.iter().enumerate() {

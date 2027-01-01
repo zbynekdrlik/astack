@@ -127,7 +127,10 @@ pub(crate) struct Tells {
 }
 
 impl Tells {
+    /// The status has the process first: whoever hears of an event may ask for it
+    /// at once.
     pub(crate) fn tell(&self, event: Event) {
+        event.note(&mut lock(&self.status));
         // Full when nobody asks for the events; then nobody misses this one.
         let _ = self.tell.try_send(event);
     }
@@ -1091,6 +1094,8 @@ mod tests {
             });
         }
         assert_eq!(lock(&status).latency, 3);
+        tells.tell(Event::LatencyChanged { frames: 5 });
+        assert_eq!(lock(&status).latency, 5);
     }
 
     #[test]
