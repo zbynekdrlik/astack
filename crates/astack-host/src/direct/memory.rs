@@ -683,6 +683,24 @@ mod tests {
         assert_eq!(folder.path().read_dir().expect("a folder").count(), 4);
     }
 
+    /// Windows does not remove a file that the sound's program still has.
+    #[test]
+    fn a_door_that_cannot_be_removed_now_is_removed_later() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let count = || folder.path().read_dir().expect("a folder").count();
+        let made = create_in(folder.path(), 100).expect("a file");
+        let door = made.to_path_buf();
+        // A folder in its place cannot be removed as a file either.
+        std::fs::remove_file(&door).expect("it is there");
+        std::fs::create_dir(&door).expect("a folder");
+        drop(made);
+        assert_eq!(count(), 2, "its guard stays too");
+        std::fs::remove_dir(&door).expect("it is there");
+        std::fs::write(&door, "").expect("a file");
+        clear_away(folder.path());
+        assert_eq!(count(), 0);
+    }
+
     #[test]
     fn a_guard_that_another_program_takes_is_no_guard() {
         let folder = tempfile::tempdir().expect("a folder");
