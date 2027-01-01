@@ -3,7 +3,7 @@
 use core::f64::consts::TAU;
 use core::ops::Range;
 
-use astack_core::{Insert, SettingError};
+use astack_core::{Adjust, Insert, SettingError};
 use astack_dynamics::{Compressor, CompressorSettings, Gate, GateSettings};
 
 const RATE: u32 = 96_000;
@@ -310,4 +310,51 @@ fn settings_go_through_json_and_back() {
         ..gate()
     };
     assert_eq!(short, wanted);
+}
+
+/// From another thread they are set by the same trait, and do the same.
+fn is_adjusted<D>(
+    now: &<D as Adjust>::Settings,
+    then: &<D as Adjust>::Settings,
+    never: &<D as Adjust>::Settings,
+) where
+    D: Adjust + Device<Settings = <D as Adjust>::Settings>,
+{
+    assert!(<D as Adjust>::check(then).is_ok());
+    assert!(<D as Adjust>::check(never).is_err());
+    let (mut set, mut adjusted) = (D::made(now), D::made(now));
+    set.change(then, true).unwrap();
+    adjusted.adjust(then, true);
+    let sound: Vec<f64> = (0..50 * MS).map(|n| 0.5 * (n as f64 * 0.1).sin()).collect();
+    let mut heard = [(); 4].map(|()| sound.clone());
+    let [a, b, c, d] = &mut heard;
+    set.process([a, b], [&[], &[]]);
+    adjusted.process([c, d], [&[], &[]]);
+    assert_eq!(heard[0], heard[2]);
+    let lowest = Adjust::take_lowest(&mut adjusted);
+    assert!(lowest > 0.0 && lowest < 0.9, "{lowest}");
+    assert_eq!(lowest, set.lowest());
+}
+
+#[test]
+fn a_mixer_sets_them_by_one_trait() {
+    let then = CompressorSettings {
+        ratio: 10.0,
+        ..compressor()
+    };
+    let never = CompressorSettings {
+        ratio: 0.0,
+        ..compressor()
+    };
+    is_adjusted::<Compressor>(&compressor(), &then, &never);
+    // All is under this threshold.
+    let then = GateSettings {
+        threshold_db: -1.0,
+        ..gate()
+    };
+    let never = GateSettings {
+        attack_ms: -1.0,
+        ..gate()
+    };
+    is_adjusted::<Gate>(&gate(), &then, &never);
 }

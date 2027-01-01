@@ -72,3 +72,31 @@ pub trait Beside: Send {
     /// As [`Insert::restart`].
     fn restart(&mut self);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Wire;
+
+    impl Insert for Wire {
+        fn latency(&self) -> usize {
+            0
+        }
+        fn process(&mut self, _: [&mut [f64]; 2], _: [&[f64]; 2]) {}
+        fn restart(&mut self) {}
+    }
+
+    impl Adjust for Wire {
+        type Settings = ();
+        fn check((): &()) -> Result<(), SettingError> {
+            Ok(())
+        }
+        fn adjust(&mut self, (): &(), _: bool) {}
+    }
+
+    #[test]
+    fn who_says_nothing_of_a_gain_lowers_nothing() {
+        assert_eq!(Wire.take_lowest(), 1.0);
+    }
+}

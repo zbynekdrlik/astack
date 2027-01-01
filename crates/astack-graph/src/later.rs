@@ -25,7 +25,7 @@ impl<B> Later<B> {
             beside,
             block,
             handed: 0,
-            line: Stereo::new(2 * block),
+            line: Stereo::new(block),
             there: block,
         }
     }
@@ -39,7 +39,7 @@ impl<B: Beside> Insert for Later<B> {
     fn process(&mut self, sound: [&mut [f64]; 2], key: [&[f64]; 2]) {
         let frames = sound[0].len().min(sound[1].len());
         let (from, to) = (self.there, self.there + self.handed);
-        let new = (self.line.first_mut(2 * self.block))
+        let new = (self.line.first_mut(self.block))
             .map(|side| side.get_mut(from..to).unwrap_or_default());
         if self.handed > 0 {
             self.beside.take(new, Instant::now());
@@ -58,7 +58,7 @@ impl<B: Beside> Insert for Later<B> {
 
     fn restart(&mut self) {
         self.beside.restart();
-        self.line.silence(2 * self.block);
+        self.line.silence(self.block);
         (self.handed, self.there) = (0, self.block);
     }
 }

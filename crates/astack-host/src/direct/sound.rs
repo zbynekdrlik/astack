@@ -561,6 +561,24 @@ mod tests {
         }
     }
 
+    /// A mixer knows it only as something that computes beside the sound thread.
+    #[test]
+    fn a_mixer_hands_to_it_and_takes_from_it() {
+        fn block(chain: &mut impl Beside, sound: f64) -> f64 {
+            chain.hand([&[sound; FRAMES]; 2], [&[]; 2]);
+            let mut heard = [[9.0; FRAMES]; 2];
+            let [left, right] = &mut heard;
+            chain.take([left, right], Instant::now());
+            heard[1][FRAMES - 1]
+        }
+        let mut rig = Rig::new(FRAMES as u64);
+        assert_eq!(Beside::latency(&rig.chain), FRAMES);
+        assert_eq!(block(&mut rig.chain, 0.5), 0.0);
+        assert_eq!(block(&mut rig.chain, 0.5), 0.5);
+        Beside::restart(&mut rig.chain);
+        assert_eq!(block(&mut rig.chain, 0.5), 0.0, "nothing of before");
+    }
+
     /// Plug-ins that hang have all lanes full of what they never did.
     #[test]
     fn after_eight_blocks_nobody_waits_for_who_does_nothing() {

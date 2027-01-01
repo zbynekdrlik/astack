@@ -243,6 +243,56 @@ fn each_place_has_the_sound_as_it_is_there() {
     assert_eq!(rig.engine.output(outputs[0], BLOCK)[0][0], 0.0);
 }
 
+/// The level of every place is measured, in a strip without devices as well.
+#[test]
+fn a_bare_strip_has_all_its_places() {
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let hand = layout.input();
+    let output = layout.output(hand.at(Place::In), None);
+    let mut rig = rig(layout);
+    rig.open(&[hand]);
+    rig.run(&[(hand, &level(1.0))], output, 20);
+    for place in [Place::In, Place::AfterFader, Place::AfterMute] {
+        let _ = rig.control.level(hand.at(place));
+    }
+    rig.run(&[(hand, &level(1.0))], output, 1);
+    for place in [Place::In, Place::AfterFader, Place::AfterMute] {
+        assert_eq!(rig.control.level(hand.at(place)), [1.0, 0.5], "{place:?}");
+    }
+    // Both sides of the trim go the same way.
+    rig.control.change().trim(hand, HALF).give().expect("fine");
+    rig.run(&[(hand, &level(1.0))], output, 1);
+    let [left, right] = rig.engine.output(output, BLOCK);
+    assert!(left[0] > left[BLOCK - 1] && left[BLOCK - 1] > 0.5);
+    for (left, right) in left.iter().zip(right) {
+        assert_eq!(*left, 2.0 * right);
+    }
+}
+
+/// A bus that was made before the strip it hears comes after it all the same,
+/// also when that one waits for something beside the sound thread.
+#[test]
+fn a_bus_waits_for_the_end_of_a_strip() {
+    let mut layout = Layout::new(RATE, BLOCK, Plan::Early);
+    let (sum, hand) = (layout.bus(), layout.input());
+    let aside = Aside {
+        name: "a",
+        own: late(0, 1.0),
+        made: [Vec::with_capacity(BLOCK), Vec::with_capacity(BLOCK)],
+        log: Arc::new(Mutex::new(Vec::with_capacity(99))),
+    };
+    layout.beside(hand, aside, Key::None);
+    layout.send(hand.at(Place::AfterMute), sum);
+    let output = layout.output(sum.at(Place::In), None);
+    let mut rig = rig(layout);
+    rig.open(&[hand, sum]);
+    let begin = rig.time;
+    let count = move |time: u64| (time - begin) as f64;
+    let heard = rig.run(&[(hand, &count)], output, 4);
+    let due: Vec<f64> = (0..4 * BLOCK).map(|at| at as f64).collect();
+    assert_eq!(heard, due);
+}
+
 type TwoWays = (Rig, [StripId; 4], [OutputId; 3], Arc<Mutex<Vec<u64>>>);
 
 /// Two microphones, one by a slow device; the sum and a second bus behind it.
@@ -852,7 +902,12 @@ fn a_file_is_played_on_command() {
     assert_eq!(rig.run(&[], output, 9), vec![0.0; 9 * BLOCK], "it waits");
 
     rig.control.change().play(player, 0).give().expect("fine");
-    let heard = rig.run(&[], output, 10);
+    let mut heard = rig.run(&[], output, 1);
+    let sides = rig.engine.output(output, BLOCK);
+    for (left, right) in sides[0].iter().zip(sides[1]) {
+        assert_eq!(*left, -right, "both sides come in alike");
+    }
+    heard.extend(rig.run(&[], output, 9));
     let scale = f64::from(i16::MAX) + 1.0;
     assert!(heard[1].abs() < 1.0 / scale, "it comes in");
     assert_eq!(heard[600] * scale, 600.0);
@@ -971,6 +1026,7 @@ fn a_broken_block_is_silent_and_the_next_one_is_not() {
     let device: DeviceId = layout.insert(hand, Breaks(false), Key::None);
     let output = layout.output(hand.at(Place::BeforeFader), None);
     let mut rig = rig(layout);
+    assert_eq!(rig.control.broken(device), 0);
     assert_eq!(rig.run(&[(hand, &level(0.5))], output, 1), [0.0; BLOCK]);
     assert_eq!(rig.run(&[(hand, &level(0.25))], output, 1), [0.25; BLOCK]);
     assert_eq!(rig.control.broken(device), 1);
@@ -1130,6 +1186,9 @@ fn nothing_of_the_next_file_is_used_up_by_the_end_of_the_last_one() {
             .expect("fine");
         let heard = rig.run(&[], output, 15);
         assert!(heard.contains(&1000.0), "left {left}");
+        if left >= 200 {
+            assert!(heard[100] > 0.15 && heard[100] < 0.25, "it goes out");
+        }
         let first = heard
             .iter()
             .position(|x| *x == 1000.0)
