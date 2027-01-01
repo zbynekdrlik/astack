@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use plughost::{
     BlockContext, ChainCanceller, ChainSlot, Events, FallbackReason, HostIdentity, RealtimeConfig,
-    RealtimeEndpoint, RealtimeOutput, SpawnOptions, Timeouts,
+    RealtimeEndpoint, RealtimeOutput, ScanControl, SpawnOptions, Timeouts,
 };
 
-use crate::chain::{Chain, HostError, Places, Plugin, Sound};
+use crate::chain::{Chain, Fault, HostError, Places, Plugin, Sound};
 use crate::gather::Single;
-use crate::keeper::Keeper;
+use crate::keeper::{Keeper, Keeping};
 use crate::live::{AHEAD, Setting, added};
 use crate::room::Room;
 use crate::way::{Answer, Came, Shared, Since};
@@ -85,24 +85,23 @@ pub(crate) fn open(
         block: quantum,
         live: true,
     };
-    let Started {
-        chain,
-        snapshot,
-        endpoint,
-        latency,
-    } = start(
+    let Started { ready, endpoint } = start(
         application,
         plugins,
         sound,
-        Places { key: None, off },
+        Places {
+            off,
+            ..Places::default()
+        },
         (room, variables),
         &pace.config(quantum),
         patience,
         canceller,
+        &ScanControl::default(),
     )?;
     // What plughost does not know of.
     let unknown = added(quantum) - pace.ahead() * quantum;
-    let latency = latency + unknown;
+    let latency = ready.latency + unknown;
     let longest = added(quantum) + rate as usize;
     if latency > longest {
         return Err(HostError::TooLong { frames: latency });
@@ -117,15 +116,28 @@ pub(crate) fn open(
         events: Events::new(),
         produced: Events::for_block(),
     };
-    let keeper = Keeper::start(chain, snapshot, shared, unknown, longest, patience)?;
+    let keeper = Keeper::start(
+        ready,
+        shared,
+        Keeping {
+            added: unknown,
+            longest,
+            patience,
+        },
+    )?;
     Ok((here, keeper))
 }
 
 /// A process whose plug-ins wait for sound.
 pub(crate) struct Started {
+    pub(crate) ready: Ready,
+    pub(crate) endpoint: RealtimeEndpoint,
+}
+
+/// What the one who looks after it needs of it.
+pub(crate) struct Ready {
     pub(crate) chain: Chain,
     pub(crate) snapshot: Vec<ChainSlot>,
-    pub(crate) endpoint: RealtimeEndpoint,
     /// As plughost knows it.
     pub(crate) latency: usize,
 }
@@ -141,7 +153,8 @@ pub(crate) fn start(
     config: &RealtimeConfig,
     patience: Duration,
     canceller: &ChainCanceller,
-) -> Result<Started, HostError> {
+    scan: &ScanControl,
+) -> Result<Started, Fault> {
     // A chain that waits for an answer is not looked after, so how long that may
     // be is not left to plughost.
     let mut timeouts = Timeouts::default();
@@ -155,8 +168,8 @@ pub(crate) fn start(
         sound,
         places,
         options,
-        room,
-        variables,
+        scan,
+        (room, variables),
     )?;
     let snapshot = chain.inner.snapshot()?.slots;
     // The dry sound is ours, not plughost's `Fallback::Dry`: plughost plays
@@ -164,12 +177,12 @@ pub(crate) fn start(
     // still empty, and that is silence (smixer#4).
     let endpoint = chain.inner.realtime_endpoint(config)?;
     let latency = chain.inner.start_realtime()? as usize;
-    Ok(Started {
+    let ready = Ready {
         chain,
         snapshot,
-        endpoint,
         latency,
-    })
+    };
+    Ok(Started { ready, endpoint })
 }
 
 impl Here {

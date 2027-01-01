@@ -5,27 +5,30 @@
 //! the only one that starts processes. The plug-ins' process is its child, as
 //! with every chain, and is started again when it crashes or hangs. The one with
 //! the sound ([`DirectChain::enter`]) finds them by the [`Door`], a file in the
-//! memory with a bell beside it ([`memory`], [`bell`]).
+//! memory with a bell beside it ([`memory`], [`bell`]). The door can be there before
+//! the plug-ins are ([`Door::open_at_once`], [`first`]).
 
 mod bell;
+mod first;
 mod memory;
 mod plugins;
 mod sound;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use plughost::{ChainCanceller, RealtimeConfig, RealtimeStatus};
+use plughost::{ChainCanceller, RealtimeConfig, RealtimeStatus, ScanControl};
 use serde::{Deserialize, Serialize};
 
-use crate::chain::{HostError, Places, Plugin, Sound as Loaded};
-use crate::here::{self, Started};
-use crate::keeper::{ANSWERS, Keeper};
+use crate::chain::{Fault, HostError, Places, Plugin, Sound as Loaded};
+use crate::here::{self, Ready};
+use crate::keeper::{ANSWERS, Keeper, Keeping, Start};
 use crate::room::Room;
 use crate::way::Shared;
+use first::First;
 use memory::Plugins;
 pub(crate) use memory::{Keeps, Memory, Sound};
 pub use sound::DirectChain;
@@ -47,10 +50,78 @@ pub struct Direct {
     /// The plug-ins, by their places, that are switched off from the first block
     /// on, as by [`Keeper::set_plugin_on`].
     pub off: Vec<usize>,
+    /// What each plug-in is expected to call itself, without its version. Another
+    /// one in its file is not loaded, as it would play with settings that are not
+    /// its own. Empty when they may be whoever they are.
+    pub names: Vec<String>,
     /// Where the plug-ins' process runs, also after a new start.
     pub room: Room,
     /// Environment variables for it, besides those of this process.
     pub variables: Vec<(OsString, OsString)>,
+}
+
+impl Direct {
+    fn fits(&self, plugins: usize) -> Result<(), HostError> {
+        if self.frames == 0 || self.rate == 0 {
+            return Err(HostError::door("a block has no length"));
+        }
+        if !self.names.is_empty() && self.names.len() != plugins {
+            let names = self.names.len();
+            return Err(HostError::door(format!("{names} names for {plugins}")));
+        }
+        if let Some(key) = self.key.filter(|key| *key >= plugins) {
+            let name = format!("the plug-in at {key}");
+            return Err(HostError::NoKey { name });
+        }
+        match self.off.iter().find(|place| **place >= plugins) {
+            Some(place) => Err(HostError::no_place(*place)),
+            None => Ok(()),
+        }
+    }
+
+    /// Starts the plug-ins' process.
+    fn start(
+        &self,
+        application: &Path,
+        plugins: &[Plugin],
+        (canceller, scan): (&ChainCanceller, &ScanControl),
+    ) -> Result<Ready, Fault> {
+        let loaded = Loaded {
+            rate: self.rate,
+            block: self.frames,
+            live: true,
+        };
+        let places = Places {
+            key: self.key,
+            off: &self.off,
+            names: &self.names,
+        };
+        let started = here::start(
+            application,
+            plugins,
+            loaded,
+            places,
+            (&self.room, &self.variables),
+            // No sound goes this way, so nothing may come later than it should.
+            &RealtimeConfig::new(self.frames).with_patience(1),
+            ANSWERS,
+            canceller,
+            scan,
+        )?;
+        let frames = started.ready.latency;
+        if frames > self.keeping().longest {
+            return Err(HostError::TooLong { frames }.into());
+        }
+        Ok(started.ready)
+    }
+
+    fn keeping(&self) -> Keeping {
+        Keeping {
+            added: 0,
+            longest: self.rate as usize,
+            patience: ANSWERS,
+        }
+    }
 }
 
 /// The way to plug-ins that another program looks after. It is handed to the
@@ -75,62 +146,84 @@ impl Door {
     ///
     /// As [`Chain::open`](crate::Chain::open), for plug-ins that delay the sound
     /// by more than a second, when the plug-in at [`key`](Direct::key) has no
-    /// second input, and for a place in [`off`](Direct::off) that is not there.
+    /// second input, for one that is not the one in [`names`](Direct::names), and
+    /// for a [`Direct`] that does not fit the plug-ins.
     pub fn open(
         application: &Path,
         plugins: &[Plugin],
         direct: &Direct,
     ) -> Result<(Self, Keeper), HostError> {
-        let &Direct {
-            rate,
-            frames,
-            key,
-            ref off,
-            ref room,
-            ref variables,
-        } = direct;
-        if frames == 0 || rate == 0 {
-            return Err(HostError::door("a block has no length"));
-        }
-        let path = memory::create(frames, key.is_some()).map_err(HostError::door)?;
+        let (door, memory, direct) = Self::make(plugins, direct)?;
+        let nobody = (&ChainCanceller::new(), &ScanControl::default());
+        let ready = direct.start(application, plugins, nobody)?;
+        let shared = Arc::new(Shared::with_memory(ready.latency, memory));
+        let keeper = Keeper::start(ready, shared, direct.keeping())?;
+        Ok((door, keeper))
+    }
+
+    /// [`open`](Self::open) that does not wait for the plug-ins: the door is there
+    /// at once, and the keeper loads them meanwhile. Until they run, the sound goes
+    /// on without them, as loud as
+    /// [`stand_in_at`](DirectChain::stand_in_at) says, and then they fade in.
+    ///
+    /// When they cannot be loaded, the keeper tells it as an
+    /// [`Event::Failed`](crate::Event::Failed) with
+    /// [`Failure::NotStarted`](crate::Failure::NotStarted) and tries again, as
+    /// after a crash. [`Event::Started`](crate::Event::Started) comes with the
+    /// first success. What is switched before then ([`Keeper::set_on`],
+    /// [`Keeper::set_plugin_on`]) holds for the plug-ins that come; a switch of one
+    /// plug-in waits while they are being loaded.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a [`Direct`] that does not fit the plug-ins: no length of a block,
+    /// a place that is not there, not one name for each. What is wrong with a
+    /// plug-in is told by the keeper.
+    pub fn open_at_once(
+        application: &Path,
+        plugins: &[Plugin],
+        direct: &Direct,
+    ) -> Result<(Self, Keeper), HostError> {
+        let (door, memory, direct) = Self::make(plugins, direct)?;
+        let shared = Arc::new(Shared::with_memory(0, memory));
+        shared.unsettle(true);
+        let names = Arc::new(OnceLock::new());
+        let start = Arc::new(Mutex::new(Start::default()));
+        let (application, plugins) = (application.to_path_buf(), plugins.to_vec());
+        let places = plugins.len();
+        let (theirs, starts) = (Arc::clone(&shared), Arc::clone(&start));
+        let known = Arc::clone(&names);
+        let keeper = Keeper::later(names, places, shared, start, move |tells| {
+            let first = First {
+                application,
+                plugins,
+                direct,
+                shared: theirs,
+                start: starts,
+                names: known,
+                tells,
+            };
+            move |orders| first.run(&orders)
+        })?;
+        Ok((door, keeper))
+    }
+
+    /// A door with its memory, and what the plug-ins' process is told of it.
+    fn make(plugins: &[Plugin], direct: &Direct) -> Result<(Self, Memory, Direct), HostError> {
+        direct.fits(plugins.len())?;
+        let has_key = direct.key.is_some();
+        let path = memory::create(direct.frames, has_key).map_err(HostError::door)?;
         let door = Self {
             file: path.to_path_buf(),
-            rate,
-            frames,
-            has_key: key.is_some(),
+            rate: direct.rate,
+            frames: direct.frames,
+            has_key,
         };
         let memory = Memory::open(&door).map_err(HostError::door)?;
-        let mut variables = variables.clone();
-        variables.push((VARIABLE.into(), door.to_variable()));
-        let loaded = Loaded {
-            rate,
-            block: frames,
-            live: true,
-        };
-        let started = here::start(
-            application,
-            plugins,
-            loaded,
-            Places { key, off },
-            (room, &variables),
-            // No sound goes this way, so nothing may come later than it should.
-            &RealtimeConfig::new(frames).with_patience(1),
-            ANSWERS,
-            &ChainCanceller::new(),
-        )?;
-        let Started {
-            chain,
-            snapshot,
-            latency,
-            ..
-        } = started;
-        let longest = rate as usize;
-        if latency > longest {
-            return Err(HostError::TooLong { frames: latency });
-        }
-        let shared = Arc::new(Shared::with_memory(latency, memory.keep(path)));
-        let keeper = Keeper::start(chain, snapshot, shared, 0, longest, ANSWERS)?;
-        Ok((door, keeper))
+        let mut direct = direct.clone();
+        let told = (VARIABLE.into(), door.to_variable());
+        direct.variables.push(told);
+        Ok((door, memory.keep(path), direct))
     }
 
     fn to_variable(&self) -> OsString {
@@ -241,6 +334,7 @@ mod tests {
                 frames,
                 key: None,
                 off: Vec::new(),
+                names: Vec::new(),
                 room: Room::default(),
                 variables: Vec::new(),
             };

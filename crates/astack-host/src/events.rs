@@ -39,7 +39,7 @@ pub enum Failure {
     Hung,
     /// A plug-in refused the sound, or gave back what cannot be heard.
     Unusable,
-    /// The process did not start again.
+    /// The process did not start, at first or again.
     NotStarted,
     /// The plug-ins do not keep up with the sound, again and again. The process
     /// stays, so there is no `Back` when it gets the sound again.
@@ -63,7 +63,7 @@ impl fmt::Display for Event {
                     Failure::Crashed => "crashed",
                     Failure::Hung => "hangs",
                     Failure::Unusable => "gives no sound that can be used",
-                    Failure::NotStarted => "did not start again",
+                    Failure::NotStarted => "did not start",
                     Failure::TooSlow => "does not keep up",
                 })?;
                 if let Some(plugin) = plugin {

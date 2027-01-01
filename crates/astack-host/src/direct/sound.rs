@@ -46,6 +46,7 @@ const LOOKS: usize = 8;
 ///     frames,
 ///     key: None,
 ///     off: vec![],
+///     names: vec![],
 ///     room: Room::default(),
 ///     variables: vec![],
 /// };

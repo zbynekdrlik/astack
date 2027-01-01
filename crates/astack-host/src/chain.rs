@@ -7,7 +7,7 @@ use plughost::file::{FileError, WavFormat, WavOptions, render_wav};
 use plughost::{
     AudioBusConfig, AudioBusInfo, AudioBusRole, AudioDirection, AudioInputRoute, AudioSource,
     BundleScan, ChainSlot, ChannelAdaptation, HostIdentity, Layout, ParameterEvent, PluginState,
-    ProcessMode, ScanOutcome, Scanner, SpawnOptions, StatePurpose, Timeouts,
+    ProcessMode, ScanControl, ScanOutcome, Scanner, SpawnOptions, StatePurpose, Timeouts,
 };
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,56 @@ pub(crate) struct Places<'a> {
     pub(crate) key: Option<usize>,
     /// Those that are switched off.
     pub(crate) off: &'a [usize],
+    /// What they are expected to call themselves, without their versions;
+    /// nothing when they may be whoever they are.
+    pub(crate) names: &'a [String],
+}
+
+/// Why a chain did not start, and the place of the plug-in, if it is one's.
+pub(crate) struct Fault {
+    pub(crate) error: HostError,
+    pub(crate) slot: Option<usize>,
+}
+
+impl Fault {
+    fn of(slot: usize) -> impl Fn(HostError) -> Self {
+        move |error| Self {
+            error,
+            slot: Some(slot),
+        }
+    }
+}
+
+impl From<HostError> for Fault {
+    fn from(error: HostError) -> Self {
+        Self { error, slot: None }
+    }
+}
+
+impl From<plughost::Error> for Fault {
+    fn from(error: plughost::Error) -> Self {
+        Self {
+            slot: slot(&error),
+            error: error.into(),
+        }
+    }
+}
+
+impl From<Fault> for HostError {
+    fn from(fault: Fault) -> Self {
+        fault.error
+    }
+}
+
+/// The plug-in an error happened in.
+pub(crate) fn slot(error: &plughost::Error) -> Option<usize> {
+    match error {
+        plughost::Error::Crashed { slot, .. }
+        | plughost::Error::TimedOut { slot }
+        | plughost::Error::Cancelled { slot }
+        | plughost::Error::Operation { slot, .. } => *slot,
+        _ => None,
+    }
 }
 
 /// The sound a chain is loaded for.
@@ -98,6 +148,12 @@ pub struct Rendered {
 pub enum HostError {
     #[error("no plug-in can be loaded from {}: {reason}", .file.display())]
     NoPlugin { file: PathBuf, reason: String },
+    #[error("the plug-in in {} is {is}, not {expected}", .file.display())]
+    OtherPlugin {
+        file: PathBuf,
+        is: String,
+        expected: String,
+    },
     #[error("the settings given to {name} are those of another plug-in")]
     OtherSettings { name: String },
     #[error("the plug-in: {0}")]
@@ -247,26 +303,30 @@ impl Chain {
     ) -> Result<Self, HostError> {
         let mut options = SpawnOptions::new(HostIdentity::default(), Timeouts::default());
         options.environment = variables;
-        Self::spawn(application, plugins, sound, Places::default(), &options)
+        let control = ScanControl::default();
+        let places = Places::default();
+        let chain = Self::spawn(application, plugins, sound, places, &options, &control)?;
+        Ok(chain)
     }
 
     /// [`open_with`](Self::open_with), with the `options` of the start, and where
-    /// the plug-ins' process runs.
+    /// the plug-ins' process runs. `scan` stops it while it looks into the
+    /// files, the canceller of the `options` afterwards.
     pub(crate) fn start(
         application: &Path,
         plugins: &[Plugin],
         sound: Sound,
         places: Places<'_>,
         mut options: SpawnOptions,
-        room: &Room,
-        variables: &[(OsString, OsString)],
-    ) -> Result<Self, HostError> {
+        scan: &ScanControl,
+        (room, variables): (&Room, &[(OsString, OsString)]),
+    ) -> Result<Self, Fault> {
         options.environment = variables.to_vec();
         if !room.is_open() {
             let told = (room::VARIABLE.into(), room.to_variable().into());
             options.environment.push(told);
         }
-        Self::spawn(application, plugins, sound, places, &options)
+        Self::spawn(application, plugins, sound, places, &options, scan)
     }
 
     fn spawn(
@@ -275,26 +335,37 @@ impl Chain {
         sound: Sound,
         places: Places<'_>,
         options: &SpawnOptions,
-    ) -> Result<Self, HostError> {
+        control: &ScanControl,
+    ) -> Result<Self, Fault> {
         if let Some(place) = places.off.iter().find(|place| **place >= plugins.len()) {
-            return Err(HostError::no_place(*place));
+            return Err(HostError::no_place(*place).into());
         }
         let scanner = Scanner::without_cache(application);
         let mut slots = Vec::with_capacity(plugins.len());
         let mut names = Vec::with_capacity(plugins.len());
         for (place, plugin) in plugins.iter().enumerate() {
-            let scan = scanner.inspect(&plugin.file)?;
+            let fault = Fault::of(place);
+            let scan = scanner.inspect_controlled(&plugin.file, control, &|_| {})?;
             let (reference, info) = scan
                 .plugins()
                 .into_iter()
                 .next()
-                .ok_or_else(|| nothing_found(&scan))?;
+                .ok_or_else(|| fault(nothing_found(&scan)))?;
+            if let Some(expected) = places.names.get(place)
+                && *expected != info.name
+            {
+                return Err(fault(HostError::OtherPlugin {
+                    file: plugin.file.clone(),
+                    is: info.name.clone(),
+                    expected: expected.clone(),
+                }));
+            }
             let slot = ChainSlot::new(reference).with_host_bypass(places.off.contains(&place));
             slots.push(match &plugin.state {
                 Some(state) if !state.belongs_to(info.id.class_id().as_str()) => {
-                    return Err(HostError::OtherSettings {
+                    return Err(fault(HostError::OtherSettings {
                         name: info.name.clone(),
-                    });
+                    }));
                 }
                 Some(state) => {
                     slot.with_state(PluginState::new(info, state.as_bytes().to_vec(), None))
@@ -308,7 +379,7 @@ impl Chain {
         let mut config =
             inner.main_bus_config(f64::from(sound.rate), sound.block, Layout::Stereo, &outputs)?;
         if let Some(slot) = places.key {
-            let route = key_route(&mut inner, slot, names.get(slot))?;
+            let route = key_route(&mut inner, slot, names.get(slot)).map_err(Fault::of(slot))?;
             config.inputs.push(Layout::Stereo);
             config.slots[slot].inputs.push(route);
         }

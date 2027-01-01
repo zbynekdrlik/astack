@@ -114,6 +114,7 @@ fn open(
         frames: args.frames,
         key: key.map(|(_, plugin)| *plugin),
         off: Vec::new(),
+        names: Vec::new(),
         room: room.cloned().unwrap_or_default(),
         variables: Vec::new(),
     };
