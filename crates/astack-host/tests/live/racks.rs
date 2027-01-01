@@ -132,6 +132,19 @@ fn a_plug_in_that_is_off_is_off_in_the_next_rack() {
     signal(my_rack(), "-KILL");
     run.until("the failure is reported", |run| !run.failures().is_empty());
     run.until_back(1);
+
+    // While there is none it is taken all the same.
+    let file = run.plugins[0].file.clone();
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).expect("renamed");
+    signal(my_rack(), "-KILL");
+    run.until("the next rack is waited for", |run| {
+        run.waits().last().is_some_and(|wait| *wait > 0)
+    });
+    run.keeper().set_plugin_on(0, true).expect("it is taken");
+    std::fs::rename(&away, &file).expect("renamed back");
+    run.gain = QUARTER.gain * QUARTER.gain;
+    run.until_back(2);
 }
 
 #[test]

@@ -303,13 +303,13 @@ impl Keeper {
     /// heard at once as it should be when it is switched on again; and should it
     /// be late or crash meanwhile, that harms the chain as ever.
     ///
-    /// It holds for every process that is started again, and one that does not run
-    /// just now gets it with its next start.
+    /// It holds for every process that is started again. One that does not run
+    /// just now gets it with its next start, and so does one that hangs: that is
+    /// ended after a second, as it would be without this.
     ///
     /// # Errors
     ///
-    /// Fails when there is no plug-in at `slot`, and when its process fails
-    /// meanwhile; the one after it has the change.
+    /// Fails when there is no plug-in at `slot`.
     pub fn set_plugin_on(&self, slot: usize, on: bool) -> Result<(), HostError> {
         if slot >= self.names.len() {
             return Err(HostError::no_place(slot));
@@ -503,10 +503,22 @@ impl Watch {
         if let Some(slot) = self.snapshot.get_mut(slot) {
             slot.host_bypass = !on;
         }
-        if self.again.is_none() {
-            self.chain.inner.set_host_bypass(slot, !on)?;
+        if self.again.is_some() {
+            return Ok(());
         }
-        Ok(())
+        // The plug-ins' thread takes it between two blocks. One that hangs never
+        // does, and nobody else would notice meanwhile.
+        self.chain.inner.set_control_timeout(HANG);
+        match self.chain.inner.set_host_bypass(slot, !on) {
+            Err(error @ plughost::Error::TimedOut { .. }) => {
+                let (plugin, _) = self.last_words();
+                self.fail(kind(&error), plugin, whole(&error));
+                Ok(())
+            }
+            // It is looked after as ever, and the next process has the change.
+            Err(plughost::Error::Crashed { .. }) => Ok(()),
+            switched => Ok(switched?),
+        }
     }
 
     fn save(&mut self) -> Result<Vec<Option<SavedState>>, HostError> {
