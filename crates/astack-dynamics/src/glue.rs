@@ -1,0 +1,327 @@
+//! A compressor that holds a sum together, as Ableton Live's Glue Compressor.
+//!
+//! It is a circuit and no formula. The level is taken behind the compression:
+//! what comes out is rectified and charges a capacitor through a diode and a
+//! resistor, and its voltage is how many dB the sound is lowered by. So the
+//! attack is the faster the further a sound is over the threshold, and the
+//! automatic release, two capacitors in a row, gives a short peak back soon and
+//! a loud passage slowly. The numbers were measured on renders of Live 12 at
+//! 96 kHz; `goldens/README.md` says how near it is.
+//!
+//! What was not measured cannot be set: the ratio is 4 to 1, and there are two
+//! attacks and two releases.
+
+use core::f64::consts::{LN_10, PI};
+
+use astack_core::ramp::Ramp;
+use astack_core::setting::{check, gain};
+use astack_core::{Adjust, Insert, SettingError};
+use serde::{Deserialize, Serialize};
+
+use crate::dynamics::{Share, flush, glide};
+
+/// How many dB the rectifier pulls for each threshold of level.
+const PULL: f64 = 16.6987;
+/// The part of the threshold at which it begins to.
+const ONSET: f64 = 0.923_98;
+/// The diodes: the voltage (dB) over them for a current e times as high, and the
+/// current (dB in a millisecond) that leaks.
+const DIODE: f64 = 0.157_395;
+const LEAK: f64 = 2.358e-4;
+/// The resistor of each side, in milliseconds as all of them: how long it would
+/// take through it if it stayed as fast as it begins.
+const SIDE_MS: f64 = 1.896;
+/// The level is taken behind a high-pass, and the gain follows a low-pass.
+const HIGH_PASS_HZ: f64 = 2.4917;
+const LOW_PASS_HZ: f64 = 14_175.0;
+/// The soft clip: the most that comes out, and how far under it the bend
+/// begins. It ends as far over it.
+const MOST_DB: f64 = -0.5;
+const BEND: f64 = 0.15;
+/// How often the circuit is solved for a frame, and the diode in each.
+const ROUNDS: usize = 2;
+const DIODE_ROUNDS: usize = 6;
+/// A decibel as the power of e that a gain is.
+const DB: f64 = LN_10 / 20.0;
+
+/// The attacks, by what Live calls them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GlueAttack {
+    #[serde(rename = "1 ms")]
+    Ms1,
+    #[serde(rename = "30 ms")]
+    Ms30,
+}
+
+/// The releases, by what Live calls them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GlueRelease {
+    #[serde(rename = "0.6 s")]
+    Ms600,
+    #[serde(rename = "auto")]
+    Auto,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlueSettings {
+    /// The level that comes out above which it works, in dB of full scale.
+    pub threshold_db: f64,
+    pub attack: GlueAttack,
+    pub release: GlueRelease,
+    /// What the level is changed by behind it, in dB (Live's makeup).
+    #[serde(default)]
+    pub gain_db: f64,
+    /// Nothing comes out over -0.5 dB; it bends from -2 dB on.
+    #[serde(default)]
+    pub soft_clip: bool,
+}
+
+impl GlueSettings {
+    /// # Errors
+    ///
+    /// Fails for the first setting out of its range.
+    pub fn check(&self) -> Result<(), SettingError> {
+        check(&[
+            ("a threshold (dB) of", self.threshold_db, -40.0, 0.0),
+            ("a gain (dB) of", self.gain_db, -36.0, 36.0),
+        ])
+    }
+}
+
+/// What stands between the level and a capacitor, and what empties it.
+#[derive(Clone, Copy)]
+struct Speeds {
+    /// The resistor both sides share.
+    attack_ms: f64,
+    /// Each capacitor's time, and how much of the charge it takes.
+    cells: [(f64, f64); 2],
+}
+
+impl Speeds {
+    fn of(attack: GlueAttack, release: GlueRelease) -> Self {
+        Self {
+            attack_ms: match attack {
+                GlueAttack::Ms1 => 3.809,
+                GlueAttack::Ms30 => 142.413,
+            },
+            cells: match release {
+                // The second one only gives back what it holds.
+                GlueRelease::Ms600 => [(225.027, 1.0), (225.027, 0.0)],
+                GlueRelease::Auto => [(44.648, 1.0), (5_129.07, 0.077_858)],
+            },
+        }
+    }
+}
+
+/// A capacitor: its voltage, and how fast that changes (dB in a millisecond).
+#[derive(Clone, Copy, Default)]
+struct Cell {
+    holds: f64,
+    flow: f64,
+}
+
+struct Circuit {
+    /// A frame in milliseconds.
+    frame_ms: f64,
+    high_pass: f64,
+    low_pass: f64,
+    /// What the high-pass of each side holds.
+    under: [f64; 2],
+    cells: [Cell; 2],
+    /// The current through the diode of the louder side.
+    current: f64,
+    /// How many dB the sound is lowered by.
+    lowers: f64,
+}
+
+/// The current through a diode and a resistor of `ms` that `over` dB push,
+/// looked for from `current` on.
+fn through_a_diode(mut current: f64, over: f64, ms: f64) -> f64 {
+    for _ in 0..DIODE_ROUNDS {
+        let miss = current * ms + DIODE * (current / LEAK).ln_1p() - over;
+        current = (current - miss / (ms + DIODE / (LEAK + current))).max(0.0);
+    }
+    current
+}
+
+impl Circuit {
+    fn new(rate: u32) -> Self {
+        let rate = f64::from(rate);
+        Self {
+            frame_ms: 1_000.0 / rate,
+            high_pass: (PI * HIGH_PASS_HZ / rate).tan(),
+            low_pass: (PI * LOW_PASS_HZ / rate).tan(),
+            under: [0.0; 2],
+            cells: [Cell::default(); 2],
+            current: 0.0,
+            lowers: 0.0,
+        }
+    }
+
+    /// The current into capacitors that hold `held` dB, when the two sides pull
+    /// with `pulls`.
+    fn charge(&mut self, [a, b]: [f64; 2], held: f64, attack_ms: f64) -> f64 {
+        let over = a.max(b) - held;
+        self.current = through_a_diode(self.current, over, attack_ms + SIDE_MS);
+        // When the quieter side pulls too, each diode has half of it.
+        let drop = DIODE * (self.current / 2.0 / LEAK).ln_1p();
+        let both = f64::midpoint(a, b) - held - drop;
+        self.current.max(both / (attack_ms + SIDE_MS / 2.0))
+    }
+
+    /// The gain for the next frame `sound`. `heard` is what the level is taken
+    /// of, when so much comes out of the compression.
+    fn next(
+        &mut self,
+        sound: [f64; 2],
+        threshold: f64,
+        speeds: &Speeds,
+        heard: impl Fn(f64) -> f64,
+    ) -> f64 {
+        let held: f64 = self.cells.iter().map(|cell| cell.holds).sum();
+        let (mut lowers, mut cells, mut over) = (self.lowers, self.cells, self.under);
+        for _ in 0..ROUNDS {
+            let gain = (-lowers * DB).exp();
+            for ((over, under), x) in over.iter_mut().zip(self.under).zip(sound) {
+                *over = (heard(x * gain) - under) / (1.0 + self.high_pass);
+            }
+            let pulls = over.map(|x| PULL * (x.abs() / threshold - ONSET));
+            let holds = cells.iter().map(|cell| cell.holds).sum();
+            let charge = self.charge(pulls, holds, speeds.attack_ms);
+            let each = cells.iter_mut().zip(self.cells).zip(speeds.cells);
+            for ((cell, before), (ms, takes)) in each {
+                let flow = charge * takes - cell.holds / ms;
+                let holds = before.holds + self.frame_ms / 2.0 * (before.flow + flow);
+                *cell = Cell { holds, flow };
+            }
+            let now: f64 = cells.iter().map(|cell| cell.holds).sum();
+            let p = self.low_pass;
+            lowers = (self.lowers * (1.0 - p) + p * (held + now)) / (1.0 + p);
+        }
+        for (under, over) in self.under.iter_mut().zip(over) {
+            *under = flush(*under + 2.0 * self.high_pass * over);
+        }
+        self.cells = cells.map(|cell| Cell {
+            holds: flush(cell.holds),
+            flow: flush(cell.flow),
+        });
+        self.lowers = flush(lowers);
+        (-self.lowers * DB).exp()
+    }
+}
+
+/// The soft clip.
+fn clip(x: f64, most: f64) -> f64 {
+    // How far it is through the bend. There it rises ever less: by 1 at its
+    // beginning, by 0 at its end.
+    let way = ((x.abs() - most) / (2.0 * BEND) + 0.5).clamp(0.0, 1.0);
+    let bent = most - BEND + 2.0 * BEND * (way - way.powi(3) + way.powi(4) / 2.0);
+    bent.min(x.abs()).copysign(x)
+}
+
+/// A compressor for a sum; one gain for both sides, and no delay.
+pub struct Glue {
+    threshold_db: Ramp,
+    /// The threshold as a level, as of now.
+    threshold: f64,
+    after: Ramp,
+    clips: Ramp,
+    most: f64,
+    speeds: Speeds,
+    share: Share,
+    circuit: Circuit,
+}
+
+impl Glue {
+    /// A glue compressor for sound at `rate`, 44.1 kHz or more.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a setting is out of range.
+    pub fn new(settings: &GlueSettings, rate: u32) -> Result<Self, SettingError> {
+        settings.check()?;
+        Ok(Self {
+            threshold_db: glide(settings.threshold_db, rate),
+            threshold: gain(settings.threshold_db),
+            after: glide(gain(settings.gain_db), rate),
+            clips: glide(f64::from(u8::from(settings.soft_clip)), rate),
+            most: gain(MOST_DB),
+            speeds: Speeds::of(settings.attack, settings.release),
+            share: Share::new(true, rate),
+            circuit: Circuit::new(rate),
+        })
+    }
+
+    /// Works by `settings` from now on, or not at all.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a setting is out of range; nothing changes then.
+    pub fn set(&mut self, settings: &GlueSettings, on: bool) -> Result<(), SettingError> {
+        settings.check()?;
+        self.threshold_db.set(settings.threshold_db);
+        self.after.set(gain(settings.gain_db));
+        self.clips.set(f64::from(u8::from(settings.soft_clip)));
+        self.speeds = Speeds::of(settings.attack, settings.release);
+        self.share.set(on);
+        Ok(())
+    }
+
+    /// The lowest gain it gave to the sound since the last call, without what it
+    /// changes the level by behind that; one when it lowered nothing.
+    pub fn take_lowest(&mut self) -> f64 {
+        self.share.take_lowest()
+    }
+}
+
+impl Insert for Glue {
+    fn latency(&self) -> usize {
+        0
+    }
+
+    fn process(&mut self, sound: [&mut [f64]; 2], _key: [&[f64]; 2]) {
+        let [left, right] = sound;
+        for (l, r) in left.iter_mut().zip(right) {
+            if self.threshold_db.is_moving() {
+                self.threshold = gain(self.threshold_db.tick());
+            }
+            let (after, clips, most) = (self.after.tick(), self.clips.tick(), self.most);
+            // What comes out for `x` behind the compression.
+            let out = |x: f64| {
+                let x = x * after;
+                x + (clip(x, most) - x) * clips
+            };
+            // A broken sample is no level: it would never be forgotten.
+            let whole = [*l, *r].map(|x| if x.is_finite() { x } else { 0.0 });
+            let lowers = self
+                .circuit
+                .next(whole, self.threshold, &self.speeds, |x| out(x) / after);
+            let part = self.share.part(lowers);
+            for x in [l, r] {
+                *x += (out(*x * lowers) - *x) * part;
+            }
+        }
+    }
+
+    fn restart(&mut self) {
+        self.circuit.under = [0.0; 2];
+    }
+}
+
+impl Adjust for Glue {
+    type Settings = GlueSettings;
+
+    fn check(settings: &GlueSettings) -> Result<(), SettingError> {
+        settings.check()
+    }
+
+    fn adjust(&mut self, settings: &GlueSettings, on: bool) {
+        // They were checked, so it takes them.
+        let _ = self.set(settings, on);
+    }
+
+    fn take_lowest(&mut self) -> f64 {
+        Self::take_lowest(self)
+    }
+}

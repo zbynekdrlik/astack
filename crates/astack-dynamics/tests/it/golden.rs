@@ -1,7 +1,12 @@
 //! The sound of the devices as released (`goldens/README.md`).
 
-use astack_core::Insert;
-use astack_dynamics::{Compressor, CompressorSettings, Gate, GateSettings, Limiter};
+use core::f64::consts::TAU;
+
+use astack_core::{Adjust, Insert};
+use astack_dynamics::{
+    Compressor, CompressorSettings, Gate, GateSettings, Glue, GlueSettings, Limiter, Multiband,
+    MultibandSettings,
+};
 use serde::Deserialize;
 
 /// Two systems may differ in the last bits of a logarithm; nobody hears those.
@@ -41,6 +46,43 @@ struct Case<S> {
     settings: S,
     then: S,
     left: Vec<f64>,
+}
+
+/// The glue and the multiband compressor by a second implementation.
+#[derive(Deserialize)]
+struct Sums {
+    rate: u32,
+    frames: u32,
+    change_at: usize,
+    every: usize,
+    glue: Vec<Case<GlueSettings>>,
+    multiband: Vec<Case<MultibandSettings>>,
+}
+
+/// Points out of what Live gave.
+#[derive(Deserialize)]
+struct Live {
+    every: usize,
+    glue: Rendered<GlueSettings>,
+    multiband: Rendered<MultibandSettings>,
+}
+
+#[derive(Deserialize)]
+struct Rendered<S> {
+    settings: S,
+    parts: Vec<Part>,
+}
+
+#[derive(Deserialize)]
+struct Part {
+    name: String,
+    hz: f64,
+    /// Each level in dB, and for how many seconds.
+    levels: Vec<(f64, f64)>,
+    /// How loud the right side is beside the left; nothing there without it.
+    right_db: Option<f64>,
+    left: Vec<f64>,
+    right: Vec<f64>,
 }
 
 #[derive(Deserialize)]
@@ -144,5 +186,78 @@ fn the_sound_stays_what_it_was() {
             device.process(sound);
         });
         check("limiter", &left, every, &case.left);
+    }
+}
+
+#[test]
+fn a_second_implementation_gives_the_same() {
+    fn run<D: Adjust>(mut device: D, sums: &Sums, case: &Case<D::Settings>) {
+        let [mut left, mut right] = [1, 2].map(|seed| sound(sums.frames, seed));
+        let (left_1, left_2) = left.split_at_mut(sums.change_at);
+        let (right_1, right_2) = right.split_at_mut(sums.change_at);
+        device.process([left_1, right_1], [&[], &[]]);
+        device.adjust(&case.then, true);
+        device.process([left_2, right_2], [&[], &[]]);
+        check(&case.name, &left, sums.every, &case.left);
+    }
+    let sums: Sums = serde_json::from_str(include_str!("../../goldens/sum.json")).unwrap();
+    assert_eq!((sums.glue.len(), sums.multiband.len()), (2, 1));
+    for case in &sums.glue {
+        run(Glue::new(&case.settings, sums.rate).unwrap(), &sums, case);
+    }
+    for case in &sums.multiband {
+        let device = Multiband::new(&case.settings, sums.rate).unwrap();
+        run(device, &sums, case);
+    }
+}
+
+/// How far from Live a sample may be, of the level around it: 0.09 dB.
+const NEAR_LIVE: f64 = 0.01;
+
+#[test]
+fn a_sum_sounds_as_in_live() {
+    const RATE: u32 = 96_000;
+    let live: Live = serde_json::from_str(include_str!("../../goldens/live.json")).unwrap();
+    let every = live.every;
+    // `from`: until then it still hears what Live had heard before the part.
+    let as_live = |device: &mut dyn Insert, part: &Part, from: usize| {
+        let mut left = vec![];
+        for (level, seconds) in &part.levels {
+            let gain = 10_f64.powf(level / 20.0);
+            for _ in 0..(seconds * f64::from(RATE)).round() as usize {
+                let turns = left.len() as f64 * part.hz / f64::from(RATE);
+                left.push(gain * (TAU * turns).sin());
+            }
+        }
+        let beside = part.right_db.map_or(0.0, |db| 10_f64.powf(db / 20.0));
+        let mut right: Vec<f64> = left.iter().map(|x| x * beside).collect();
+        device.process([&mut left, &mut right], [&[], &[]]);
+        for (heard, wanted) in [(left, &part.left), (right, &part.right)] {
+            assert_eq!(heard.len().div_ceil(every), wanted.len(), "{}", part.name);
+            for (k, is) in heard.iter().step_by(every).enumerate().skip(from) {
+                let around = &wanted[k.saturating_sub(10)..(k + 10).min(wanted.len())];
+                let level = around.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
+                let far = (is - wanted[k]).abs();
+                assert!(
+                    far <= NEAR_LIVE * level,
+                    "{} at {}: {is}",
+                    part.name,
+                    k * every
+                );
+            }
+        }
+    };
+    assert_eq!((live.glue.parts.len(), live.multiband.parts.len()), (4, 4));
+    for part in &live.glue.parts {
+        let mut device = Glue::new(&live.glue.settings, RATE).unwrap();
+        as_live(&mut device, part, 0);
+    }
+    for part in &live.multiband.parts {
+        let mut device = Multiband::new(&live.multiband.settings, RATE).unwrap();
+        as_live(
+            &mut device,
+            part,
+            if part.levels.len() > 1 { 150 } else { 0 },
+        );
     }
 }

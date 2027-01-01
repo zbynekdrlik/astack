@@ -5,7 +5,8 @@
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, reset_violation_count, violation_count};
 use astack_core::Insert;
 use astack_dynamics::{
-    Compressor, CompressorSettings, Gate, GateSettings, Limiter, TruePeakLimiter,
+    BandSettings, Compressor, CompressorSettings, Gate, GateSettings, Glue, GlueAttack,
+    GlueRelease, GlueSettings, Limiter, Multiband, MultibandSettings, TruePeakLimiter,
 };
 
 #[global_allocator]
@@ -71,6 +72,48 @@ fn the_devices_do_not_allocate() {
             b.restart();
             c.restart();
             d.restart();
+        }
+    });
+}
+
+#[test]
+fn the_compressors_for_a_sum_do_not_allocate() {
+    let glue = GlueSettings {
+        threshold_db: -20.0,
+        attack: GlueAttack::Ms1,
+        release: GlueRelease::Auto,
+        gain_db: 6.0,
+        soft_clip: true,
+    };
+    let band = BandSettings {
+        input_db: 3.0,
+        above_db: -20.0,
+        above_ratio: -0.75,
+        below_db: -40.0,
+        below_ratio: 0.5,
+        attack_ms: 10.0,
+        release_ms: 100.0,
+        gain_db: 3.0,
+    };
+    let multiband = MultibandSettings {
+        low_hz: 200.0,
+        high_hz: 5_000.0,
+        low: band,
+        mid: band,
+        high: band,
+        gain_db: -3.0,
+    };
+    let mut a = Glue::new(&glue, 96_000).unwrap();
+    let mut b = Multiband::new(&multiband, 96_000).unwrap();
+    let (mut l, mut r) = (vec![0.9; 4096], vec![-0.2; 4096]);
+    allocation_free(|| {
+        for on in [true, false, true] {
+            assert!(a.set(&glue, on).is_ok() && b.set(&multiband, on).is_ok());
+            a.process([&mut l, &mut r], [&[], &[]]);
+            b.process([&mut l, &mut r], [&[], &[]]);
+            assert!(a.take_lowest() <= 1.0 && b.take_lowest() <= 1.0);
+            a.restart();
+            b.restart();
         }
     });
 }
