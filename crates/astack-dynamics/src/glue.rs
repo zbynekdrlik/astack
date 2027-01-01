@@ -363,16 +363,20 @@ mod tests {
 
     /// How often the circuit is solved for a frame of a sound at `level`, on
     /// average and at most.
-    fn rounds(attack: GlueAttack, level: f64) -> (f64, usize) {
+    fn rounds(attack: GlueAttack, level: f64, clips: bool) -> (f64, usize) {
         let speeds = Speeds::of(attack, GlueRelease::Auto);
         let mut circuit = Circuit::new(96_000);
         let (mut all, mut most, frames) = (0, 0, 9_600);
         for k in 0..frames {
             let x = level * (f64::from(k) * 0.7).sin();
             let heard = core::cell::Cell::new(0);
-            circuit.next([x, 0.9 * x], 0.1, &speeds, |x| {
+            circuit.next([x, 0.9 * x], if clips { 0.01 } else { 0.1 }, &speeds, |x| {
                 heard.set(heard.get() + 1);
-                x
+                if clips {
+                    clip(63.0 * x, 0.94) / 63.0
+                } else {
+                    x
+                }
             });
             // Once for each side.
             let rounds = heard.get() / 2;
@@ -384,16 +388,19 @@ mod tests {
     /// The steps lead to the same charge when they are too short, but later.
     #[test]
     fn it_is_solved_in_few_rounds() {
-        for (attack, level, wanted, longest) in [
-            (GlueAttack::Ms1, 0.05, 1.0, 1),
-            (GlueAttack::Ms1, 0.5, 2.214, 4),
-            (GlueAttack::Ms1, 1.0, 2.252, 4),
-            (GlueAttack::Ms1, 100.0, 2.450, 6),
-            (GlueAttack::Ms1, 1e6, 1.713, 15),
-            (GlueAttack::Ms30, 1.0, 2.011, 3),
-            (GlueAttack::Ms30, 1e6, 2.105, 10),
+        for (attack, level, clips, wanted, longest) in [
+            (GlueAttack::Ms1, 0.05, false, 1.0, 1),
+            (GlueAttack::Ms1, 0.5, false, 2.214, 4),
+            (GlueAttack::Ms1, 1.0, false, 2.252, 4),
+            (GlueAttack::Ms1, 100.0, false, 2.450, 6),
+            (GlueAttack::Ms1, 1e6, false, 1.713, 15),
+            (GlueAttack::Ms30, 1.0, false, 2.011, 3),
+            (GlueAttack::Ms30, 1e6, false, 2.105, 10),
+            (GlueAttack::Ms1, 3.0, true, 4.0, 15),
+            (GlueAttack::Ms1, 100.0, true, 4.0, 15),
+            (GlueAttack::Ms1, 1e6, true, 4.0, 15),
         ] {
-            let (mean, most) = rounds(attack, level);
+            let (mean, most) = rounds(attack, level, clips);
             assert!(mean < 1.005 * wanted, "{mean} for {attack:?} at {level}");
             assert!(most <= longest, "{most} for {attack:?} at {level}");
         }
