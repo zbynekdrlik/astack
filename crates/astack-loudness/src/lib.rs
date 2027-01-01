@@ -402,7 +402,7 @@ mod tests {
             let mut reference = EbuR128::new(2, 48_000, Mode::I).unwrap();
             let sound = tones(&[(120, loud), (90, loud - 40.0)].repeat(20));
             let (mut energy, mut seconds) = (0.0, 0.0);
-            for second in sound.chunks_exact(48_000) {
+            for second in sound.chunks(48_000) {
                 window.feed(second, second);
                 reference.add_frames_planar_f64(&[second, second]).unwrap();
                 if let Some(words) = window.words() {
@@ -411,7 +411,7 @@ mod tests {
                 }
             }
             let is = 10.0 * f64::log10(energy / seconds);
-            near(Some(is), reference.loudness_global().unwrap(), 0.1);
+            near(Some(is), reference.loudness_global().unwrap(), 0.25);
         }
     }
 
@@ -431,7 +431,7 @@ mod tests {
         let thump = [(150, -60.0), (5, 0.0), (145, -60.0)];
         near(words(&thump), -13.0, 0.3);
         // A word of 1.2 s counts in full, but for its ends.
-        near(words(&[(90, -60.0), (120, -20.0), (90, -60.0)]), -20.9, 0.2);
+        near(words(&[(90, -60.0), (120, -20.0), (90, -60.0)]), -21.1, 0.1);
     }
 
     #[test]

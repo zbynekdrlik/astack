@@ -38,7 +38,7 @@ fn speech_ends_where_the_standard_measures_it() {
         let mut window = LoudnessWindow::new(48_000);
         let mut rider = Rider::new(&settings).unwrap();
         let mut programme = EbuR128::new(2, 48_000, Mode::I).unwrap();
-        for (k, second) in speech(loud).chunks_exact(SECOND).enumerate() {
+        for (k, second) in speech(loud).chunks(SECOND).enumerate() {
             let gain = 10_f64.powf(rider.gain_db() / 20.0);
             let led: Vec<f64> = second.iter().map(|sample| sample * gain).collect();
             // By then it is there.
