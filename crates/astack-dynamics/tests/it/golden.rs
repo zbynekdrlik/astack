@@ -5,7 +5,7 @@ use core::f64::consts::TAU;
 use astack_core::{Adjust, Insert};
 use astack_dynamics::{
     Compressor, CompressorSettings, Gate, GateSettings, Glue, GlueSettings, Limiter, Multiband,
-    MultibandSettings,
+    MultibandSettings, SumLimiter, SumLimiterSettings,
 };
 use serde::Deserialize;
 
@@ -57,6 +57,16 @@ struct Sums {
     every: usize,
     glue: Vec<Case<GlueSettings>>,
     multiband: Vec<Case<MultibandSettings>>,
+}
+
+/// The limiter for a sum by a second implementation.
+#[derive(Deserialize)]
+struct SumLimits {
+    rate: u32,
+    frames: u32,
+    change_at: usize,
+    every: usize,
+    sum_limiter: Vec<Case<SumLimiterSettings>>,
 }
 
 /// Points out of what Live gave.
@@ -191,23 +201,40 @@ fn the_sound_stays_what_it_was() {
 
 #[test]
 fn a_second_implementation_gives_the_same() {
-    fn run<D: Adjust>(mut device: D, sums: &Sums, case: &Case<D::Settings>) {
-        let [mut left, mut right] = [1, 2].map(|seed| sound(sums.frames, seed));
-        let (left_1, left_2) = left.split_at_mut(sums.change_at);
-        let (right_1, right_2) = right.split_at_mut(sums.change_at);
+    /// The case through the device, which gets its other settings at `at`.
+    fn run<D: Adjust>(
+        mut device: D,
+        frames: u32,
+        at: usize,
+        every: usize,
+        case: &Case<D::Settings>,
+    ) {
+        let [mut left, mut right] = [1, 2].map(|seed| sound(frames, seed));
+        let (left_1, left_2) = left.split_at_mut(at);
+        let (right_1, right_2) = right.split_at_mut(at);
         device.process([left_1, right_1], [&[], &[]]);
         device.adjust(&case.then, true);
         device.process([left_2, right_2], [&[], &[]]);
-        check(&case.name, &left, sums.every, &case.left);
+        check(&case.name, &left, every, &case.left);
     }
     let sums: Sums = serde_json::from_str(include_str!("../../goldens/sum.json")).unwrap();
     assert_eq!((sums.glue.len(), sums.multiband.len()), (2, 1));
+    let (frames, at, every) = (sums.frames, sums.change_at, sums.every);
     for case in &sums.glue {
-        run(Glue::new(&case.settings, sums.rate).unwrap(), &sums, case);
+        let device = Glue::new(&case.settings, sums.rate).unwrap();
+        run(device, frames, at, every, case);
     }
     for case in &sums.multiband {
         let device = Multiband::new(&case.settings, sums.rate).unwrap();
-        run(device, &sums, case);
+        run(device, frames, at, every, case);
+    }
+    let text = include_str!("../../goldens/sum-limiter.json");
+    let limits: SumLimits = serde_json::from_str(text).unwrap();
+    assert_eq!(limits.sum_limiter.len(), 2);
+    let (frames, at, every) = (limits.frames, limits.change_at, limits.every);
+    for case in &limits.sum_limiter {
+        let device = SumLimiter::new(&case.settings, limits.rate).unwrap();
+        run(device, frames, at, every, case);
     }
 }
 

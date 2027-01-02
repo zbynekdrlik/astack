@@ -1,10 +1,11 @@
-//! What the glue and the multiband compressor do beside how they sound.
+//! What the devices for a sum do beside how they sound.
 
 use core::f64::consts::TAU;
 
 use astack_core::{Adjust, Insert};
 use astack_dynamics::{
     BandSettings, Glue, GlueAttack, GlueRelease, GlueSettings, Multiband, MultibandSettings,
+    SumLimiter, SumLimiterSettings,
 };
 
 const RATE: u32 = 96_000;
@@ -24,6 +25,19 @@ impl Sum for Glue {
 impl Sum for Multiband {
     fn made(settings: &MultibandSettings, rate: u32) -> Self {
         Self::new(settings, rate).unwrap()
+    }
+}
+
+impl Sum for SumLimiter {
+    fn made(settings: &SumLimiterSettings, rate: u32) -> Self {
+        Self::new(settings, rate).unwrap()
+    }
+}
+
+fn limiter() -> SumLimiterSettings {
+    SumLimiterSettings {
+        gain_db: 0.0,
+        ceiling_db: -12.0,
     }
 }
 
@@ -254,7 +268,7 @@ fn nothing_clicks_and_off_is_the_sound_itself() {
         let steepest = 4.0 * 0.5 * TAU * 50.0 / f64::from(RATE);
         for (settings, on) in [(new, true), (old, false)] {
             let mut device = D::made(old, RATE);
-            assert_eq!(device.latency(), 0);
+            let late = device.latency();
             // Up to the top of the tone, where a step is the largest.
             let (one, two) = sound.split_at(395 * MS);
             let mut heard = run(&mut device, one);
@@ -263,9 +277,10 @@ fn nothing_clicks_and_off_is_the_sound_itself() {
             let steps = heard[200 * MS..].windows(2);
             let step = steps.fold(0.0_f64, |most, w| most.max((w[1] - w[0]).abs()));
             assert!(step < steepest, "on: {on}, a step of {step}");
+            run(&mut device, &vec![0.0; late]);
             device.take_lowest();
             let heard = run(&mut device, &sound);
-            assert_eq!(heard == sound, !on);
+            assert_eq!(heard[late..] == sound[..sound.len() - late], !on);
             assert_eq!(device.take_lowest() == 1.0, !on);
         }
     }
@@ -294,6 +309,11 @@ fn nothing_clicks_and_off_is_the_sound_itself() {
         gain_db: -6.0,
     };
     check::<Multiband>(&multiband(), &other);
+    let other = SumLimiterSettings {
+        gain_db: 6.0,
+        ceiling_db: -9.0,
+    };
+    check::<SumLimiter>(&limiter(), &other);
 }
 
 #[test]
@@ -310,6 +330,7 @@ fn the_size_of_the_blocks_makes_no_difference() {
     }
     check::<Glue>(&glue());
     check::<Multiband>(&multiband());
+    check::<SumLimiter>(&limiter());
 }
 
 #[test]
@@ -320,7 +341,11 @@ fn a_broken_sample_is_over_when_it_is_over() {
             let (mut device, mut whole) = (D::made(settings, RATE), D::made(settings, RATE));
             run(&mut whole, &sound);
             run(&mut device, &sound);
-            device.process([&mut [broken], &mut [0.0]], [&[], &[]]);
+            // Until it is out again, one side alone is broken.
+            let mut left = vec![0.0; 1 + device.latency()];
+            let mut right = left.clone();
+            left[0] = broken;
+            device.process([&mut left, &mut right], [&[], &[]]);
             let (heard, wanted) = (run(&mut device, &sound), run(&mut whole, &sound));
             near(
                 rms_db(&heard[100 * MS..]),
@@ -331,6 +356,7 @@ fn a_broken_sample_is_over_when_it_is_over() {
     }
     check::<Glue>(&glue());
     check::<Multiband>(&multiband());
+    check::<SumLimiter>(&limiter());
 }
 
 #[test]
@@ -387,6 +413,17 @@ fn what_is_out_of_range_is_named_and_changes_nothing() {
         ..glue()
     };
     check::<Glue>(&glue(), &wrong, "a gain (dB) of 37 ");
+    for (gain_db, ceiling_db, said) in [
+        (-37.0, -1.0, "a gain (dB) of -37 "),
+        (0.0, 0.5, "a ceiling (dB) of 0.5 "),
+    ] {
+        let wrong = SumLimiterSettings {
+            gain_db,
+            ceiling_db,
+        };
+        check::<SumLimiter>(&limiter(), &wrong, said);
+        assert!(SumLimiter::new(&wrong, RATE).is_err());
+    }
     type Change = fn(&mut MultibandSettings);
     let changes: [(Change, &str); 12] = [
         (|s| s.low_hz = 19.0, "a lower crossover (Hz) of 19 "),
@@ -433,6 +470,11 @@ fn settings_go_through_json_and_back() {
         serde_json::from_str::<MultibandSettings>(&text).unwrap(),
         multiband()
     );
+    let text = r#"{"ceiling_db":-12}"#;
+    assert_eq!(
+        serde_json::from_str::<SumLimiterSettings>(text).unwrap(),
+        limiter()
+    );
 }
 
 /// What is left of a sound far over full scale, as a broken device gives it. A
@@ -477,9 +519,172 @@ fn however_loud_a_sound_is_it_is_only_lowered_and_then_over() {
         ..low
     });
     check::<Multiband>(&multiband());
+    check::<SumLimiter>(&limiter());
     // The loudest a number can be is not for ever either.
     let mut device = Multiband::made(&multiband(), RATE);
     run(&mut device, &[f64::MAX, -f64::MAX, f64::MAX]);
     let after = run(&mut device, &tone(1_000.0, 0.02, RATE, 3_000 * MS));
     assert!(after.iter().all(|x| x.is_finite()));
+}
+
+/// By how much of itself the limiter lowers a steady sound that `down` of it is
+/// too loud for, each frame after that sound is over.
+fn lets_go(down: f64, rate: u32, seconds: usize) -> Vec<f64> {
+    let mut device = SumLimiter::made(&limiter(), rate);
+    let ceiling = 10_f64.powf(-12.0 / 20.0);
+    let late = device.latency();
+    run(
+        &mut device,
+        &vec![ceiling / (1.0 - down); rate as usize / 10],
+    );
+    let quiet = vec![0.01; seconds * rate as usize];
+    let heard = run(&mut device, &quiet);
+    heard[late..].iter().map(|x| 1.0 - x / 0.01).collect()
+}
+
+#[test]
+fn the_limiter_gives_back_fast_what_it_took_deep_and_the_rest_slowly() {
+    for rate in [44_100, 48_000, 96_000, 192_000] {
+        let frames = |ms: f64| (ms * f64::from(rate) / 1000.0).round() as usize;
+        let left = (-1.0_f64).exp();
+        let deep = lets_go(0.8, rate, 8);
+        near(deep[frames(7.0)] / deep[frames(2.0)], left, 0.001);
+        let shallow = lets_go(0.08, rate, 8);
+        near(shallow[frames(252.0)] / shallow[frames(2.0)], left, 0.001);
+        // Nothing of it stays.
+        assert_eq!(deep.last(), Some(&0.0));
+        assert_eq!(shallow.last(), Some(&0.0));
+    }
+}
+
+#[test]
+fn nothing_passes_the_ceiling_of_the_limiter() {
+    let ceiling = 10_f64.powf(-12.0 / 20.0);
+    for rate in [44_100, 48_000, 96_000, 192_000] {
+        let settings = SumLimiterSettings {
+            gain_db: 6.0,
+            ..limiter()
+        };
+        let mut device = SumLimiter::made(&settings, rate);
+        // 1.33 ms, in whole frames.
+        near(device.latency() as f64, f64::from(rate) / 750.0, 1.0);
+        let mut sound = tone(3_777.0, 0.9, rate, 20_000);
+        for (k, x) in sound.iter_mut().enumerate() {
+            *x *= [1.0, 0.1, 0.02, 30.0, 0.2][k / 37 % 5];
+        }
+        let heard = run(&mut device, &sound);
+        let most = heard.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
+        assert!(most <= ceiling + 1e-8, "{most} at {rate}");
+        near(most, ceiling, 0.001);
+    }
+}
+
+#[test]
+fn the_limiter_goes_down_in_a_soft_slope_that_ends_at_the_peak() {
+    let mut device = SumLimiter::made(&limiter(), RATE);
+    let mut sound = vec![0.1; 2_000];
+    sound[1_000] = 1.0;
+    let heard = run(&mut device, &sound);
+    let heard = &heard[device.latency()..];
+    let down: Vec<f64> = heard.iter().map(|x| 1.0 - x / 0.1).collect();
+    assert_eq!(down[871], 0.0);
+    let all = 1.0 - 10_f64.powf(-12.0 / 20.0);
+    near(heard[1_000], 1.0 - all, 1e-9);
+    // Half of the way in the middle, where it is the steepest: twice as steep
+    // as an even way would be.
+    near(down[936] / all, 0.5, 0.01);
+    near((down[937] - down[936]) / all, 1.0 / 65.0, 1e-3);
+    near(device.take_lowest(), 1.0 - all, 1e-9);
+}
+
+#[test]
+fn under_its_ceiling_the_limiter_leaves_every_bit() {
+    let sound = tone(1_000.0, 0.25, RATE, 20_000);
+    let mut device = SumLimiter::made(&limiter(), RATE);
+    let heard = run(&mut device, &sound);
+    let late = device.latency();
+    assert_eq!(heard[late..], sound[..20_000 - late]);
+    assert_eq!(device.take_lowest(), 1.0);
+    // It forgets what waits.
+    device.restart();
+    assert_eq!(run(&mut device, &[0.0; 200]), [0.0; 200]);
+}
+
+#[test]
+fn the_louder_side_rules_the_limiter() {
+    for (l, r) in [(1.0, 0.1), (0.1, 1.0)] {
+        let mut device = SumLimiter::made(&limiter(), RATE);
+        let (mut left, mut right) = (vec![l; 500], vec![r; 500]);
+        device.process([&mut left, &mut right], [&[], &[]]);
+        let ceiling = 10_f64.powf(-12.0 / 20.0);
+        near(left[400], l * ceiling, 1e-9);
+        near(right[400], r * ceiling, 1e-9);
+    }
+}
+
+#[test]
+fn no_sound_is_too_loud_for_the_ceiling_of_the_limiter() {
+    // As loud as a mixer lets a sound be, and raised by the most there is.
+    for ceiling_db in [-33.0, -12.0, 0.0] {
+        let settings = SumLimiterSettings {
+            gain_db: 36.0,
+            ceiling_db,
+        };
+        let mut device = SumLimiter::made(&settings, RATE);
+        let heard = run(&mut device, &vec![1e6; 2_000]);
+        let ceiling = 10_f64.powf(ceiling_db / 20.0);
+        near(heard[1_999], ceiling, 1e-4 * ceiling);
+    }
+}
+
+#[test]
+fn the_limiter_glides_to_another_ceiling() {
+    let mut device = SumLimiter::made(&limiter(), RATE);
+    run(&mut device, &[1.0; 1_000]);
+    let lower = SumLimiterSettings {
+        ceiling_db: -24.0,
+        ..limiter()
+    };
+    device.adjust(&lower, true);
+    let heard = run(&mut device, &[1.0; 2_000]);
+    let [from, to] = [-12.0, -24.0].map(|db| 10_f64.powf(db / 20.0));
+    // Half of the 10 ms, and the middle of its slope.
+    near(heard[480 + 64], f64::midpoint(from, to), 1e-3);
+    near(heard[1_999], to, 1e-9);
+}
+
+#[test]
+fn the_limiter_tells_what_it_lowers_without_its_gain() {
+    let settings = SumLimiterSettings {
+        gain_db: 6.0,
+        ..limiter()
+    };
+    let mut device = SumLimiter::made(&settings, RATE);
+    run(&mut device, &[1.0; 500]);
+    near(20.0 * device.take_lowest().log10(), -18.0, 1e-6);
+}
+
+#[test]
+fn a_broken_side_does_not_lower_the_other_one() {
+    for broken in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for side in [0, 1] {
+            let mut device = SumLimiter::made(&limiter(), RATE);
+            let mut sound = [vec![0.1; 1_000], vec![0.1; 1_000]];
+            sound[side][300] = broken;
+            let [left, right] = &mut sound;
+            device.process([left, right], [&[], &[]]);
+            let late = device.latency();
+            assert!(sound[1 - side][late..].iter().all(|x| *x == 0.1));
+            assert!(sound[side][late + 301..].iter().all(|x| *x == 0.1));
+        }
+    }
+}
+
+#[test]
+fn a_restart_of_a_limiter_that_is_off_forgets_the_sound_too() {
+    let mut device = SumLimiter::made(&limiter(), RATE);
+    device.adjust(&limiter(), false);
+    run(&mut device, &[0.1; 2_000]);
+    device.restart();
+    assert_eq!(run(&mut device, &[0.0; 200]), [0.0; 200]);
 }
