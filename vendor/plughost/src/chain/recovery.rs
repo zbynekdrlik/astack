@@ -112,6 +112,7 @@ impl Chain {
         match chain.start_generation(Some(Box::new(ring))) {
             Ok(_) => {
                 self.helper.replaced = true;
+                chain.helper.replaced = false;
                 Ok(chain)
             }
             Err(error) => {

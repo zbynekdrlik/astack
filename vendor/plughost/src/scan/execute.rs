@@ -30,6 +30,7 @@ impl Scanner {
             Mode::Scan,
             &self.environment,
             &stopped,
+            None,
         )? {
             Some(helper) => helper,
             None => return Ok(work.stop_seen()),

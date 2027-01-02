@@ -27,7 +27,7 @@ pub(super) struct Blocks {
 
 impl Blocks {
     pub(super) fn new(memory: Memory) -> Self {
-        // The plug-ins' process before this one has been ended.
+        // The plug-ins' process before this one has been told to end.
         let process = memory
             .plugins(Plugins::Process)
             .fetch_add(1, Ordering::AcqRel)

@@ -980,7 +980,9 @@ impl Watch {
         let unusable = unusable(&status);
         let announced = status.latency_changed && now >= self.quiet;
 
-        if self.chain.inner.helper_monitor().exit_status().is_some() {
+        let has_ended = self.chain.inner.helper_monitor().exit_status().is_some();
+        // One that plughost ended, as it did not answer, may take seconds for it.
+        if has_ended || self.chain.inner.is_ending() {
             let (plugin, reason) = if self.opening.is_some() && differ(self.chain.inner.calling()) {
                 (None, "its process ended while a window opened".into())
             } else {

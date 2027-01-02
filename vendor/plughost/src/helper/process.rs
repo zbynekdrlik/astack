@@ -250,14 +250,19 @@ impl State {
     }
 }
 
+/// The threads that still wait for the end of a helper, for whoever wants all of them gone.
+pub(crate) type Leaving = Arc<Mutex<Vec<JoinHandle<()>>>>;
+
+/// Dropped, it ends the helper and waits for that, or leaves the waiting to those `leaving`.
 pub(super) struct Process {
+    leaving: Option<Leaving>,
     state: Arc<Mutex<State>>,
     monitor: HelperMonitor,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Process {
-    pub(super) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(super) fn spawn(command: &mut Command, leaving: Option<Leaving>) -> io::Result<Self> {
         scope::configure(command);
         let mut child = command.spawn()?;
         let scope = match scope::Scope::attach(&child) {
@@ -294,6 +299,7 @@ impl Process {
             }
         });
         Ok(Self {
+            leaving,
             state,
             monitor,
             worker: Some(worker),
@@ -334,6 +340,11 @@ impl Process {
             .unwrap_or_else(|e| e.into_inner())
             .terminate(reason);
     }
+    /// Whether plughost has ended the helper or is ending it.
+    pub(super) fn is_ending(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.reason.is_some()
+    }
     /// Whether a canceller ended the helper or is ending it.
     pub(super) fn is_cancelled(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -354,8 +365,17 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.kill(FailureKind::Closed);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        match &self.leaving {
+            Some(leaving) => leaving
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(worker),
+            None => {
+                let _ = worker.join();
+            }
         }
     }
 }
