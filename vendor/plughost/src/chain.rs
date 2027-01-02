@@ -21,7 +21,7 @@ use plughost_core::{
 };
 
 use crate::errors::Error;
-use crate::helper::{Helper, Mode};
+use crate::helper::{Helper, Leaving, Mode};
 use crate::remote;
 
 pub use recovery::ChainSnapshot;
@@ -203,12 +203,15 @@ pub struct Chain {
     render_quality: Option<u8>,
 }
 
-/// A chain's helper. A chain [`Chain::recover_realtime`] replaced ends it on another thread as it
-/// drops: its helper crashed or hung, and ending one waits for it, which would hold up the thread
-/// that recovers and goes on to control the new chain.
+/// A chain's helper. That of a chain which [`Chain::recover_realtime`] replaced, and that of a
+/// recovery which failed, ends on another thread as it drops: ending one waits for it, which
+/// would hold up the thread that recovers and goes on to control the new chain.
 struct ChainHelper {
     helper: Option<Helper>,
     replaced: bool,
+    /// The threads on which those before this one end, shared by the chains that recovered from
+    /// each other. The last of these chains waits for them.
+    leaving: Leaving,
 }
 
 impl std::ops::Deref for ChainHelper {
@@ -231,13 +234,24 @@ impl std::ops::DerefMut for ChainHelper {
 
 impl Drop for ChainHelper {
     fn drop(&mut self) {
-        if self.replaced
-            && let Some(helper) = self.helper.take()
-        {
+        let leaving = || self.leaving.lock().unwrap_or_else(|e| e.into_inner());
+        if self.replaced {
+            let helper = self.helper.take();
             // A thread that cannot start drops the helper here, as it returns it.
-            let _ = std::thread::Builder::new()
+            let thread = std::thread::Builder::new()
                 .name("plughost replaced helper".to_owned())
                 .spawn(move || drop(helper));
+            let mut leaving = leaving();
+            leaving.retain(|thread| !thread.is_finished());
+            leaving.extend(thread);
+        } else {
+            drop(self.helper.take());
+            // One of them may leave another one behind.
+            loop {
+                let thread = leaving().pop();
+                let Some(thread) = thread else { break };
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -343,6 +357,7 @@ impl Chain {
             options.remote,
             &environment,
             options.canceller.as_ref(),
+            None,
         )
     }
 
@@ -365,7 +380,9 @@ impl Chain {
     ///
     /// As [`Chain::spawn`], and as [`Chain::prepare_audio`] when this chain is prepared.
     pub fn recover(&self, slots: &[ChainSlot]) -> Result<Chain, Error> {
-        self.recover_cancellable(slots, None)
+        let mut chain = self.recover_cancellable(slots, None)?;
+        chain.helper.replaced = false;
+        Ok(chain)
     }
 
     /// [`Chain::recover`], ended by `canceller` when it cancels: while the new helper starts,
@@ -382,9 +399,13 @@ impl Chain {
         slots: &[ChainSlot],
         canceller: &crate::ChainCanceller,
     ) -> Result<Chain, Error> {
-        self.recover_cancellable(slots, Some(canceller))
+        let mut chain = self.recover_cancellable(slots, Some(canceller))?;
+        chain.helper.replaced = false;
+        Ok(chain)
     }
 
+    /// The chain counts as replaced until the caller is done with it, so that one that fails ends
+    /// on another thread.
     fn recover_cancellable(
         &self,
         slots: &[ChainSlot],
@@ -398,6 +419,7 @@ impl Chain {
             self.remote,
             &self.environment,
             canceller,
+            Some(&self.helper.leaving),
         )?;
         chain.turn_mpe(self.mpe)?;
         if self.track.is_some() {
@@ -433,6 +455,13 @@ impl Chain {
     /// idle. The handle stays attached to this helper after recovery or Chain drop.
     pub fn helper_monitor(&self) -> crate::HelperMonitor {
         self.helper.monitor()
+    }
+
+    /// Whether this chain's helper was told to end, by a canceller or by a call that failed. It may
+    /// take seconds to, and until then [`HelperMonitor::exit_status`](crate::HelperMonitor::exit_status)
+    /// has nothing.
+    pub fn is_ending(&self) -> bool {
+        self.helper.is_ending()
     }
 
     /// Ends a call this chain is blocked in from another thread, such as a plugin that does not
@@ -1287,7 +1316,9 @@ impl Chain {
 }
 
 /// Starts a helper and loads the slots' plugins, restoring each state as its plugin loads and
-/// then setting the bypass and the host bypass.
+/// then setting the bypass and the host bypass. A helper that recovers a chain counts as replaced,
+/// and ends among those `leaving`.
+#[allow(clippy::too_many_arguments)]
 fn start(
     helper: &Path,
     slots: &[ChainSlot],
@@ -1296,6 +1327,7 @@ fn start(
     remote: bool,
     environment: &[(OsString, OsString)],
     canceller: Option<&crate::ChainCanceller>,
+    leaving: Option<&Leaving>,
 ) -> Result<Chain, Error> {
     if remote && !cfg!(target_os = "macos") {
         return Err(Error::Operation {
@@ -1318,15 +1350,17 @@ fn start(
     let plugins: Vec<PluginRef> = slots.iter().map(|spec| spec.plugin.clone()).collect();
     let plugins = plugins.as_slice();
     let mode = if remote { Mode::Remote } else { Mode::Host };
-    let mut process = match canceller {
-        Some(canceller) => {
-            let process =
-                Helper::spawn_controlled(helper, mode, environment, &|| canceller.is_cancelled())?
-                    .ok_or(Error::Cancelled { slot: None })?;
-            process.cancel_with(canceller);
-            process
-        }
-        None => Helper::spawn(helper, mode, environment)?,
+    let is_cancelled = || canceller.is_some_and(crate::ChainCanceller::is_cancelled);
+    let process =
+        Helper::spawn_controlled(helper, mode, environment, &is_cancelled, leaving.cloned())?
+            .ok_or(Error::Cancelled { slot: None })?;
+    if let Some(canceller) = canceller {
+        process.cancel_with(canceller);
+    }
+    let mut process = ChainHelper {
+        helper: Some(process),
+        replaced: leaving.is_some(),
+        leaving: leaving.cloned().unwrap_or_default(),
     };
     let infos = match process.load(host, plugins, timeouts.load)? {
         Response::Loaded(infos) if infos.len() == plugins.len() => infos,
@@ -1344,10 +1378,7 @@ fn start(
     let mut chain = Chain {
         identity: host.clone(),
         helper_path: helper.to_path_buf(),
-        helper: ChainHelper {
-            helper: Some(process),
-            replaced: false,
-        },
+        helper: process,
         remote,
         environment: environment.to_vec(),
         plugins: plugins.to_vec(),

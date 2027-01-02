@@ -5,6 +5,7 @@ mod process;
 #[cfg(test)]
 mod tests;
 mod transport;
+pub(crate) use process::Leaving;
 pub use process::{ChainCanceller, HelperMonitor};
 
 use std::ffi::OsString;
@@ -27,6 +28,8 @@ use transport::{Incoming, Stopped, Transport, Unqueued};
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time for the helper to exit after being asked to shut down.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Time for the exit status of a helper that was told to end, which may take seconds to.
+const LEFT_TIMEOUT: Duration = Duration::from_millis(50);
 const POLL: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy)]
@@ -118,16 +121,18 @@ impl Helper {
         environment: &[(OsString, OsString)],
     ) -> Result<Helper, Error> {
         // The non-cancellable entry point cannot produce a cancelled result.
-        Self::spawn_controlled(path, mode, environment, &|| false).map(Option::unwrap)
+        Self::spawn_controlled(path, mode, environment, &|| false, None).map(Option::unwrap)
     }
 
-    /// Cancellation reaps a child even before connection/handshake completion. `environment` is
-    /// set in the helper's environment on top of the application's.
+    /// Cancellation ends a child even before connection/handshake completion. `environment` is
+    /// set in the helper's environment on top of the application's. Whoever drops the helper waits
+    /// for its end, unless that is left to those `leaving`.
     pub(crate) fn spawn_controlled(
         path: &Path,
         mode: Mode,
         environment: &[(OsString, OsString)],
         cancelled: &dyn Fn() -> bool,
+        leaving: Option<process::Leaving>,
     ) -> Result<Option<Helper>, Error> {
         if cancelled() {
             return Ok(None);
@@ -173,19 +178,19 @@ impl Helper {
             .stdout(Stdio::null())
             // Pre-handshake errors and arbitrary plugin stderr remain available to the app.
             .stderr(Stdio::inherit());
-        let child = process::Process::spawn(&mut command).map_err(Error::HelperStart)?;
+        let child = process::Process::spawn(&mut command, leaving).map_err(Error::HelperStart)?;
 
         let deadline = Instant::now() + START_TIMEOUT;
         let stream = loop {
             if cancelled() {
-                let _ = child.kill(FailureKind::Cancelled);
+                child.kill(FailureKind::Cancelled);
                 return Ok(None);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             match listener.wait(remaining.min(POLL)) {
                 Ok(true) => {
                     break listener.accept().map_err(|error| {
-                        let _ = child.kill(FailureKind::Host);
+                        child.kill(FailureKind::Host);
                         Error::HelperStart(error)
                     })?;
                 }
@@ -195,12 +200,12 @@ impl Helper {
                         return Err(exited(listener, token, status, remaining.max(POLL)));
                     }
                     if Instant::now() > deadline {
-                        let _ = child.kill(FailureKind::TimedOut);
+                        child.kill(FailureKind::TimedOut);
                         return Err(Error::TimedOut { slot: None });
                     }
                 }
                 Err(error) => {
-                    let _ = child.kill(FailureKind::Host);
+                    child.kill(FailureKind::Host);
                     return Err(Error::HelperStart(error));
                 }
             }
@@ -211,7 +216,7 @@ impl Helper {
         {
             Ok(transport) => transport,
             Err(error) => {
-                let _ = child.kill(FailureKind::Host);
+                child.kill(FailureKind::Host);
                 return Err(Error::HelperStart(error));
             }
         };
@@ -402,7 +407,7 @@ impl Helper {
         timeout: Duration,
     ) -> Result<Response, Error> {
         let handle = self.transfer(|sender, _, child| sender.send(memory, child))?;
-        // Connection errors/deadlines reap the child, including unclaimed transferred handles.
+        // Connection errors/deadlines end the child, including unclaimed transferred handles.
         // A normal rejected prepare consumes its transferred file before returning an error.
         self.request(request(handle), timeout)
     }
@@ -444,6 +449,10 @@ impl Helper {
         self.child.monitor()
     }
 
+    pub(crate) fn is_ending(&self) -> bool {
+        self.child.is_ending()
+    }
+
     pub(crate) fn canceller(&self) -> ChainCanceller {
         self.child.canceller()
     }
@@ -460,7 +469,7 @@ impl Helper {
             .map(Option::unwrap)
     }
 
-    /// Writes a request within `timeout`, polling cancellation, which reaps the child.
+    /// Writes a request within `timeout`, polling cancellation, which ends the child.
     pub(crate) fn send_controlled(
         &mut self,
         request: Request<'_>,
@@ -532,7 +541,7 @@ impl Helper {
     }
 
     /// Polls supervision without changing the stall deadline. Cancellation is distinct from
-    /// timeout or plugin failure and always reaps the child before returning `None`.
+    /// timeout or plugin failure and always ends the child before returning `None`.
     pub(crate) fn receive_controlled(
         &mut self,
         timeout: Duration,
@@ -624,8 +633,7 @@ impl Helper {
     fn timed_out(&mut self) -> Error {
         let cancelled = !self.end_reported;
         self.kill(FailureKind::TimedOut);
-        let by_canceller =
-            cancelled && self.child.monitor().end_reason() == Some(FailureKind::Cancelled);
+        let by_canceller = cancelled && self.child.is_cancelled();
         match self.culprit() {
             Ok(slot) if by_canceller => Error::Cancelled { slot },
             Ok(slot) => Error::TimedOut { slot },
@@ -642,7 +650,9 @@ impl Helper {
     }
 
     fn ended_controlled(&mut self, cancelled: &dyn Fn() -> bool) -> Option<Error> {
-        let deadline = Instant::now() + EXIT_TIMEOUT;
+        let is_ending = self.child.is_ending();
+        let timeout = if is_ending { LEFT_TIMEOUT } else { EXIT_TIMEOUT };
+        let deadline = Instant::now() + timeout;
         let monitor = self.child.monitor();
         let status = loop {
             if cancelled() {
@@ -658,8 +668,7 @@ impl Helper {
                 break None;
             }
         };
-        let by_canceller =
-            !self.end_reported && monitor.end_reason() == Some(FailureKind::Cancelled);
+        let by_canceller = !self.end_reported && self.child.is_cancelled();
         self.end_reported = true;
         // A canceller ended the process; the connection is closed here.
         self.transport.close();
@@ -670,11 +679,12 @@ impl Helper {
         })
     }
 
-    /// Terminates and reaps the helper for `reason`, then closes the connection. A reply that
+    /// Terminates the helper for `reason` and closes the connection, without waiting for the
+    /// exit; dropping the helper does. A reply that
     /// arrived after a deadline is discarded, and every later request reports the exit; the owner
     /// recovers the chain in a new helper.
     pub(crate) fn kill(&mut self, reason: FailureKind) {
-        let _ = self.child.kill(reason);
+        self.child.kill(reason);
         self.end_reported = true;
         self.transport.close();
     }

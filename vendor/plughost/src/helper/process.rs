@@ -176,8 +176,8 @@ impl ChainCanceller {
         }
     }
 
-    /// Terminates the helper and waits for it to exit, without waiting for the call the chain is
-    /// blocked in; call it from application or control code, not from an audio callback. That
+    /// Terminates the helper, without waiting for it to exit or for the call the chain is
+    /// blocked in: [`HelperMonitor::wait_for_exit`] waits for the exit. Call it from application or control code, not from an audio callback. That
     /// call, or else the chain's next call, returns [`Error::Cancelled`](crate::Error::Cancelled);
     /// later calls return [`Error::Crashed`](crate::Error::Crashed) until the application recovers
     /// the chain. A start given this canceller that is still loading returns
@@ -189,7 +189,7 @@ impl ChainCanceller {
             std::mem::take(&mut cancellation.helpers)
         };
         for state in helpers.iter().filter_map(Weak::upgrade) {
-            let _ = state
+            state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .terminate(FailureKind::Cancelled);
@@ -229,17 +229,19 @@ impl State {
         }
     }
 
-    fn terminate(&mut self, reason: FailureKind) -> io::Result<ExitStatus> {
+    /// Ends the helper without waiting for its end, which can take seconds. The watcher of
+    /// [`Process::spawn`] reaps it.
+    fn terminate(&mut self, reason: FailureKind) {
         self.expect(reason);
-        self.finish()
+        if self.status.is_none() {
+            self.scope.terminate();
+            let _ = self.child.kill();
+        }
     }
 
+    /// Reaps a helper that exited.
     fn finish(&mut self) -> io::Result<ExitStatus> {
-        if let Some(status) = self.status {
-            return Ok(status);
-        }
         self.scope.terminate();
-        let _ = self.child.kill();
         let status = self.child.wait()?;
         self.status = Some(status);
         self.monitor
@@ -248,14 +250,19 @@ impl State {
     }
 }
 
+/// The threads that still wait for the end of a helper, for whoever wants all of them gone.
+pub(crate) type Leaving = Arc<Mutex<Vec<JoinHandle<()>>>>;
+
+/// Dropped, it ends the helper and waits for that, or leaves the waiting to those `leaving`.
 pub(super) struct Process {
+    leaving: Option<Leaving>,
     state: Arc<Mutex<State>>,
     monitor: HelperMonitor,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Process {
-    pub(super) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(super) fn spawn(command: &mut Command, leaving: Option<Leaving>) -> io::Result<Self> {
         scope::configure(command);
         let mut child = command.spawn()?;
         let scope = match scope::Scope::attach(&child) {
@@ -292,6 +299,7 @@ impl Process {
             }
         });
         Ok(Self {
+            leaving,
             state,
             monitor,
             worker: Some(worker),
@@ -309,7 +317,7 @@ impl Process {
         let mut cancellation = canceller.shared.lock().unwrap_or_else(|e| e.into_inner());
         if cancellation.cancelled {
             drop(cancellation);
-            let _ = self.kill(FailureKind::Cancelled);
+            self.kill(FailureKind::Cancelled);
         } else {
             cancellation
                 .helpers
@@ -324,13 +332,23 @@ impl Process {
     pub(super) fn try_wait(&self) -> io::Result<Option<ExitStatus>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).poll()
     }
-    /// Terminates the helper for `reason`, unless it already ended.
-    pub(super) fn kill(&self, reason: FailureKind) -> io::Result<()> {
+    /// Terminates the helper for `reason`, unless it already ended. It does not wait for the
+    /// end; dropping this does.
+    pub(super) fn kill(&self, reason: FailureKind) {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .terminate(reason)
-            .map(|_| ())
+            .terminate(reason);
+    }
+    /// Whether plughost has ended the helper or is ending it.
+    pub(super) fn is_ending(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.reason.is_some()
+    }
+    /// Whether a canceller ended the helper or is ending it.
+    pub(super) fn is_cancelled(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.reason == Some(FailureKind::Cancelled)
     }
     /// Records `reason` for an exit plughost asked the helper for, as by `Shutdown`.
     pub(super) fn expect_exit(&self, reason: FailureKind) {
@@ -346,9 +364,18 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.kill(FailureKind::Closed);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        self.kill(FailureKind::Closed);
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        match &self.leaving {
+            Some(leaving) => leaving
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(worker),
+            None => {
+                let _ = worker.join();
+            }
         }
     }
 }

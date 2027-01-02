@@ -980,7 +980,9 @@ impl Watch {
         let unusable = unusable(&status);
         let announced = status.latency_changed && now >= self.quiet;
 
-        if self.chain.inner.helper_monitor().exit_status().is_some() {
+        let has_ended = self.chain.inner.helper_monitor().exit_status().is_some();
+        // One that plughost ended, as it did not answer, may take seconds for it.
+        if has_ended || self.chain.inner.is_ending() {
             let (plugin, reason) = if self.opening.is_some() && differ(self.chain.inner.calling()) {
                 (None, "its process ended while a window opened".into())
             } else {
@@ -990,8 +992,9 @@ impl Watch {
         } else if self.stuck >= HANG {
             // It would keep a processor busy for ever.
             self.chain.inner.canceller().cancel();
-            let [_, sound] = self.chain.inner.calling();
-            let plugin = self.plugin(sound).or_else(|| self.last_words().0);
+            // It may take seconds to end, and answers nobody any more.
+            let [window, sound] = self.chain.inner.calling();
+            let plugin = self.plugin(sound).or_else(|| self.plugin(window));
             let reason = format!("no answer for {} s", HANG.as_secs());
             self.fail(Failure::Hung, plugin, reason);
         } else if unusable > self.unusable {

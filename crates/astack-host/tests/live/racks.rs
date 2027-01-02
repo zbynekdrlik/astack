@@ -9,7 +9,7 @@ use super::*;
 
 /// Every process, with its parent. One that ended and whose parent has not asked
 /// how is none.
-fn processes() -> HashMap<u32, u32> {
+pub(super) fn processes() -> HashMap<u32, u32> {
     let all = std::fs::read_dir("/proc").expect("the processes");
     let process = |entry: std::fs::DirEntry| {
         let id = entry.file_name().to_str()?.parse().ok()?;
@@ -38,7 +38,7 @@ fn homes() -> Vec<u32> {
     processes().into_keys().filter(is_one).collect()
 }
 
-fn until<T>(what: &str, found: impl Fn() -> Option<T>) -> T {
+pub(super) fn until<T>(what: &str, found: impl Fn() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
         if let Some(found) = found() {
@@ -56,7 +56,7 @@ fn until_gone(gone: &[u32]) {
     });
 }
 
-fn signal(process: u32, signal: &str) {
+pub(super) fn signal(process: u32, signal: &str) {
     let sent = Command::new("kill")
         .args([signal, &process.to_string()])
         .status();
@@ -64,7 +64,7 @@ fn signal(process: u32, signal: &str) {
 }
 
 /// The rack of the chain that runs.
-fn my_rack() -> u32 {
+pub(super) fn my_rack() -> u32 {
     child_of(std::process::id()).expect("the rack is there")
 }
 
@@ -313,7 +313,7 @@ fn command() -> Vec<OsString> {
 
 /// A rack that `script` starts, with `arguments` and then the command of a real
 /// one.
-fn script(script: &str, arguments: &[&OsStr]) -> Home {
+pub(super) fn script(script: &str, arguments: &[&OsStr]) -> Home {
     let mut all: Vec<OsString> = ["bash", "-c", script, "bash"].map(OsString::from).into();
     all.extend(arguments.iter().map(OsString::from));
     all.extend(command());
@@ -321,7 +321,7 @@ fn script(script: &str, arguments: &[&OsStr]) -> Home {
 }
 
 /// How bash talks to the engine as descriptor 3.
-const KNOCK: &str = "exec 3<>/dev/tcp/127.0.0.1/${ASTACK_RACK% *}; ";
+pub(super) const KNOCK: &str = "exec 3<>/dev/tcp/127.0.0.1/${ASTACK_RACK% *}; ";
 
 #[test]
 fn a_rack_that_does_not_come_says_why() {

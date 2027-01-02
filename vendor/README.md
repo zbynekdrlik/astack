@@ -73,6 +73,12 @@ that play nothing after a new start, so `RealtimeEndpoint::generation` tells of 
   in time leaves the helper as it is when that was asked for, and is thrown away
   when it comes (#51): `Chain::set_patient`, `is_behind`, `catches_up`, `is_free`, `tell` and
   `Error::Busy`.
+- `src/helper/process.rs`, `src/helper.rs`, `src/chain.rs` and `src/chain/recovery.rs`:
+  who ends a helper does not wait until it has ended, as a canceller, a call that ran
+  out of time and a recovery that failed did (#56). The thread that watches for its
+  exit reaps it, and the last of the chains that recovered from each other waits for
+  all of these threads (`Leaving`). `Chain::is_ending` tells of a helper on its way.
+  In `src/scan/execute.rs` only a call has one argument more.
 - `src/scan/mod.rs`: `Scanner::inspect_controlled`, a look into a file in the
   background that can be stopped, so that the end of a program does not wait for a
   plug-in that never loads (#42, the last test of `tests/direct.rs`).

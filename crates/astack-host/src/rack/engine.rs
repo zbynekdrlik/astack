@@ -4,10 +4,11 @@ use std::ffi::OsString;
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command as Program, Stdio};
+use std::process::{Child, Command as Program, ExitStatus, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use astack_window::Window;
@@ -58,7 +59,9 @@ pub(crate) fn open(
             .collect(),
     };
     let start = Arc::new(Mutex::new(Start::default()));
-    let (rack, link, running) = Rack::start(command, &mut wanted, &start)?;
+    let leaving = Leaving::default();
+    let (rack, link, running) =
+        Rack::start(command, &mut wanted, &start, &leaving).inspect_err(|_| leaving.wait())?;
     // Nothing is held yet.
     let held = Arc::clone(&lock(&start).held);
     let _ = held.begin(running.settings);
@@ -88,6 +91,7 @@ pub(crate) fn open(
             before: Status::default(),
             counts,
             missed: Missed::default(),
+            leaving,
         };
         // Who asks at once is told what there is.
         while !watch.news.is_told && watch.rack.is_some() {
@@ -99,25 +103,68 @@ pub(crate) fn open(
     Ok((far, keeper))
 }
 
-/// The program of a rack. Dropped, it ends.
+/// Programs of racks on their way to their end, each on a thread of its own: one
+/// may take seconds to, and until the next rack is there nobody hears the
+/// plug-ins.
+#[derive(Clone, Default)]
+struct Leaving(Arc<Mutex<Vec<JoinHandle<()>>>>);
+
+impl Leaving {
+    fn end(&self, child: &Arc<Mutex<Child>>, patience: Duration) {
+        let thread = std::thread::Builder::new().name("astack-rack-ends".into());
+        let its = Arc::clone(child);
+        let thread = thread.spawn(move || end(&mut lock(&its), patience));
+        if thread.is_err() {
+            // Nobody waits for it then.
+            let _ = lock(child).kill();
+        }
+        let mut threads = lock(&self.0);
+        threads.retain(|thread| !thread.is_finished());
+        threads.extend(thread);
+    }
+
+    /// Until all of them have ended.
+    fn wait(&self) {
+        let threads = std::mem::take(&mut *lock(&self.0));
+        for thread in threads {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The program of a rack. Dropped, it ends, among those `leaving`.
 struct Process {
-    child: Child,
+    /// There until it is dropped.
+    child: Arc<Mutex<Child>>,
     /// How long it may take to do so by itself.
     patience: Duration,
+    leaving: Leaving,
+}
+
+impl Process {
+    fn status(&self) -> Option<ExitStatus> {
+        lock(&self.child).try_wait().ok().flatten()
+    }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let begun = Instant::now();
-        while begun.elapsed() < self.patience {
-            if !matches!(self.child.try_wait(), Ok(None)) {
-                return;
-            }
-            std::thread::sleep(LOOK);
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.leaving.end(&self.child, self.patience);
     }
+}
+
+/// Waits for the end of `child`, and sees to it when it takes longer than
+/// `patience`.
+fn end(child: &mut Child, patience: Duration) {
+    let begun = Instant::now();
+    while begun.elapsed() < patience {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(LOOK);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// For how long nothing was heard. Only the time in which somebody listened
@@ -170,6 +217,7 @@ impl Rack {
         command: &[OsString],
         wanted: &mut Open,
         start: &Mutex<Start>,
+        leaving: &Leaving,
     ) -> Result<(Self, Link, Running), HostError> {
         let (program, arguments) = command
             .split_first()
@@ -194,10 +242,11 @@ impl Rack {
             })?;
         let bell = child.stdin.take().ok_or(HostError::Down)?;
         let mut process = Process {
-            child,
+            child: Arc::new(Mutex::new(child)),
             patience: Duration::ZERO,
+            leaving: leaving.clone(),
         };
-        let mut engine = come(&mut process.child, &listener, &secret, start)?;
+        let mut engine = come(&process, &listener, &secret, start)?;
         // One that hangs does not take what it is told either.
         engine
             .set_write_timeout(Some(SILENT))
@@ -261,7 +310,7 @@ impl Rack {
         // The connection is closed a moment before.
         let begun = Instant::now();
         while begun.elapsed() < Duration::from_secs(1) {
-            if let Ok(Some(status)) = self.process.child.try_wait() {
+            if let Some(status) = self.process.status() {
                 return format!(" ({status})");
             }
             std::thread::sleep(LOOK);
@@ -289,7 +338,7 @@ fn secret() -> io::Result<String> {
 
 /// Waits for the rack that was started.
 fn come(
-    child: &mut Child,
+    process: &Process,
     listener: &TcpListener,
     secret: &str,
     start: &Mutex<Start>,
@@ -318,7 +367,7 @@ fn come(
         if lock(start).ending {
             return Err(HostError::Down);
         }
-        if let Ok(Some(status)) = child.try_wait() {
+        if let Some(status) = process.status() {
             return Err(HostError::rack(format!("its program ended ({status})")));
         }
         if begun.elapsed() >= COMES {
@@ -421,6 +470,14 @@ struct Watch {
     before: Status,
     counts: Arc<Counts>,
     missed: Missed,
+    leaving: Leaving,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.rack = None;
+        self.leaving.wait();
+    }
 }
 
 impl Watch {
@@ -606,7 +663,7 @@ impl Watch {
     fn start_again(&mut self) {
         // Its plug-ins have that before they are heard.
         self.wanted.held = self.news.held.values();
-        match Rack::start(&self.command, &mut self.wanted, &self.start) {
+        match Rack::start(&self.command, &mut self.wanted, &self.start, &self.leaving) {
             Ok((rack, link, running)) => {
                 self.rack = Some(rack);
                 self.again = None;
