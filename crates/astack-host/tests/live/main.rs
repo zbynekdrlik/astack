@@ -236,11 +236,16 @@ impl Run {
     }
 
     fn open_as(setting: &Setting, settings: &[Settings]) -> Self {
+        Self::open_by(helper(), setting, settings)
+    }
+
+    /// `application` starts the plug-ins' process.
+    fn open_by(application: &Path, setting: &Setting, settings: &[Settings]) -> Self {
         let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = tempfile::tempdir().expect("a folder");
         let plugins = plugins(&setting.home, folder.path(), settings);
         let (chain, keeper) =
-            LiveChain::open(helper(), &plugins, setting).expect("the chain starts");
+            LiveChain::open(application, &plugins, setting).expect("the chain starts");
         let (place, of) = setting.turn;
         let begin = QUANTUM * place / of;
         Self {

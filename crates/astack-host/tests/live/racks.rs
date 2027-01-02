@@ -38,7 +38,7 @@ fn homes() -> Vec<u32> {
     processes().into_keys().filter(is_one).collect()
 }
 
-fn until<T>(what: &str, found: impl Fn() -> Option<T>) -> T {
+pub(super) fn until<T>(what: &str, found: impl Fn() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
         if let Some(found) = found() {
@@ -313,7 +313,7 @@ fn command() -> Vec<OsString> {
 
 /// A rack that `script` starts, with `arguments` and then the command of a real
 /// one.
-fn script(script: &str, arguments: &[&OsStr]) -> Home {
+pub(super) fn script(script: &str, arguments: &[&OsStr]) -> Home {
     let mut all: Vec<OsString> = ["bash", "-c", script, "bash"].map(OsString::from).into();
     all.extend(arguments.iter().map(OsString::from));
     all.extend(command());
@@ -321,7 +321,7 @@ fn script(script: &str, arguments: &[&OsStr]) -> Home {
 }
 
 /// How bash talks to the engine as descriptor 3.
-const KNOCK: &str = "exec 3<>/dev/tcp/127.0.0.1/${ASTACK_RACK% *}; ";
+pub(super) const KNOCK: &str = "exec 3<>/dev/tcp/127.0.0.1/${ASTACK_RACK% *}; ";
 
 #[test]
 fn a_rack_that_does_not_come_says_why() {

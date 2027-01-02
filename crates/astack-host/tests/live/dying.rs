@@ -6,7 +6,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
-use super::racks::{my_rack, processes, signal};
+use super::racks::{KNOCK, my_rack, processes, script, signal, until};
 use super::*;
 
 /// A process that does not end before this is dropped, whoever kills it.
@@ -73,18 +73,38 @@ fn keep(process: u32, ready: &Sender<()>, until: &Receiver<()>) {
     tell(libc::PTRACE_CONT, 0);
 }
 
-/// Kills `process`, which has not ended when the plug-ins are heard again.
-fn back_before_it_ended(run: &mut Run, process: u32) -> Kept {
-    let kept = Kept::new(process);
-    signal(process, "-KILL");
-    run.until("the failure is reported", |run| run.failures().len() == 1);
-    run.until_back(1);
-    assert!(kept.is_there(), "nobody kept it");
-    let Event::Failed { how, .. } = run.failures()[0] else {
+fn is_back(run: &mut Run, times: usize, how: Failure) {
+    run.until_back(times);
+    let Event::Failed { how: told, .. } = run.failures()[0] else {
         panic!("no failure")
     };
-    assert_eq!(*how, Failure::Hung);
-    kept
+    assert_eq!(*told, how);
+}
+
+/// Whoever drops the keeper leaves nothing behind, also not what its parent has
+/// not asked about.
+fn leaves_nothing(mut run: Run, kept: Vec<Kept>) {
+    let all: Vec<u32> = kept.iter().map(|kept| kept.process).collect();
+    assert!(kept.iter().all(Kept::is_there), "nobody kept them");
+    let lets_go = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(kept);
+    });
+    drop(run.keeper.take());
+    for process in all {
+        let place = PathBuf::from(format!("/proc/{process}"));
+        assert!(!place.exists(), "{process} is still there");
+    }
+    lets_go.join().expect("it let go");
+}
+
+/// The child of these tests that is none of `known`.
+fn another(known: &[u32]) -> u32 {
+    let me = std::process::id();
+    until("another process is there", || {
+        let is_it = |(id, parent): &(u32, u32)| *parent == me && !known.contains(id);
+        Some(processes().into_iter().find(is_it)?.0)
+    })
 }
 
 #[test]
@@ -92,13 +112,10 @@ fn nobody_waits_for_a_process_that_takes_its_time_to_end() {
     let mut run = Run::open(&Home::Here, &[QUARTER]);
     run.until_plugins();
     let process = run.keeper().status().process.expect("it runs");
-    drop(back_before_it_ended(&mut run, process));
-    // Somebody reaps it.
-    let start = Instant::now();
-    while processes().contains_key(&process) {
-        assert!(start.elapsed() < LONGEST_WAIT, "it is still there");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let kept = Kept::new(process);
+    signal(process, "-KILL");
+    is_back(&mut run, 1, Failure::Hung);
+    leaves_nothing(run, vec![kept]);
 }
 
 #[test]
@@ -106,18 +123,87 @@ fn nobody_waits_for_a_rack_that_takes_its_time_to_end() {
     let mut run = Run::open(&rack(), &[QUARTER]);
     run.until_plugins();
     let first = my_rack();
-    let kept = back_before_it_ended(&mut run, first);
-    let me = std::process::id();
-    let is_next = |(id, parent): &(u32, u32)| *parent == me && *id != first;
-    let (next, _) = (processes().into_iter().find(is_next)).expect("the next rack is there");
-    signal(next, "-KILL");
-    run.until_back(2);
-    // Whoever drops the keeper leaves nothing behind.
-    let lets_go = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
-        drop(kept);
-    });
-    drop(run.keeper.take());
-    assert!(!processes().contains_key(&first), "it is still there");
-    lets_go.join().expect("it let go");
+    let kept = Kept::new(first);
+    signal(first, "-KILL");
+    is_back(&mut run, 1, Failure::Hung);
+    signal(another(&[first]), "-KILL");
+    is_back(&mut run, 2, Failure::Hung);
+    leaves_nothing(run, vec![kept]);
+}
+
+/// The next process never says a word, and is kept when it is ended for that.
+#[test]
+fn nobody_waits_for_a_process_that_did_not_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mark, program) = (folder.path().join("mark"), folder.path().join("program"));
+    let text = format!(
+        "#!/bin/sh\n[ -e '{}' ] && exec sleep 100\nexec '{}' \"$@\"\n",
+        mark.display(),
+        helper().display()
+    );
+    std::fs::write(&program, text).expect("written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("it runs");
+    let mut run = Run::open_by(&program, &setting(&Home::Here), &[QUARTER]);
+    run.until_plugins();
+    let first = run.keeper().status().process.expect("it runs");
+    std::fs::write(&mark, "").expect("it is a file");
+    signal(first, "-KILL");
+    let kept = Kept::new(another(&[first]));
+    std::fs::remove_file(&mark).expect("it was there");
+    is_back(&mut run, 1, Failure::Crashed);
+    leaves_nothing(run, vec![kept]);
+}
+
+/// The next rack is of another version, and is kept when it is ended for that.
+#[test]
+fn nobody_waits_for_a_rack_that_did_not_start() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mark, goes) = (folder.path().join("mark"), folder.path().join("goes"));
+    let other = format!(
+        "if [ -e \"$1\" ]; then until [ -e \"$2\" ]; do sleep 0.02; done; {KNOCK} \
+         echo ${{ASTACK_RACK#* }} 0.0.1 >&3; sleep 100; fi; shift 2; exec \"$@\""
+    );
+    let home = script(&other, &[mark.as_os_str(), goes.as_os_str()]);
+    let mut run = Run::open(&home, &[QUARTER]);
+    run.until_plugins();
+    let first = my_rack();
+    std::fs::write(&mark, "").expect("it is a file");
+    signal(first, "-KILL");
+    let kept = Kept::new(another(&[first]));
+    std::fs::remove_file(&mark).expect("it was there");
+    std::fs::write(&goes, "").expect("it is a file");
+    is_back(&mut run, 1, Failure::Crashed);
+    leaves_nothing(run, vec![kept]);
+}
+
+/// The next process does not take what the program holds, and is ended for that
+/// by a call whose error nobody looks at.
+#[test]
+fn a_process_that_is_ended_while_it_gets_its_settings_is_missed_at_once() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let turning = folder.path().join("turning");
+    let setting = Setting {
+        variables: vec![(astack_testplug::TURNING.into(), (&turning).into())],
+        ..setting(&Home::Here)
+    };
+    let mut run = Run::open_as(&setting, &[QUARTER]);
+    run.until_plugins();
+    run.keeper()
+        .set(0, "Gain", QUARTER.gain)
+        .expect("it has it");
+    let first = run.keeper().status().process.expect("it runs");
+    run.until("it has it", |run| knob(run, "Gain").at == QUARTER.gain);
+    std::fs::write(&turning, "").expect("it is a file");
+    signal(first, "-KILL");
+    let kept = Kept::new(another(&[first]));
+    run.until("the next one failed", |run| run.failures().len() == 2);
+    let Event::Failed { how, .. } = run.failures()[1] else {
+        panic!("no failure")
+    };
+    assert_eq!(*how, Failure::Crashed);
+    std::fs::remove_file(&turning).expect("it was there");
+    is_back(&mut run, 2, Failure::Crashed);
+    leaves_nothing(run, vec![kept]);
 }
