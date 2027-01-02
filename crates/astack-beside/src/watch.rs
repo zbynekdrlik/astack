@@ -64,8 +64,8 @@ pub struct Look {
     pub worked: Duration,
     /// The longest it worked on one block since somebody last looked.
     pub longest: Duration,
-    /// It panicked, with these words, and is gone. It does not come back: give
-    /// the mixer a new one.
+    /// It panicked, with these words, and is gone. It does not come back: a
+    /// [`Relay`](crate::Relay) takes a new one while the mixer plays.
     pub panic: Option<String>,
     /// Why its thread runs like any other, and not at the
     /// [`Rank`](crate::Rank) that was wanted.

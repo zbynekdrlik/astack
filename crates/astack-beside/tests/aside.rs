@@ -1,13 +1,15 @@
 //! Devices that are late, hang, panic and give nonsense, in threads of their own.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use assert_no_alloc::{assert_no_alloc, violation_count};
-use astack_beside::{Aside, AsideError, Look, Rank, Seat, SeatError, Watch};
+use astack_beside::{
+    Aside, AsideError, Handover, HandoverError, Look, Rank, Relay, Seat, SeatError, Watch,
+};
 use astack_core::{Beside, Insert};
 use astack_graph::{Key, Layout, Place, Plan};
 
@@ -31,6 +33,8 @@ struct Strings {
     released: Condvar,
     latency: AtomicUsize,
     restarts: AtomicU64,
+    /// It panics at the next block.
+    panics: AtomicBool,
     blocks: AtomicU64,
     ended: Mutex<Option<ThreadId>>,
 }
@@ -74,7 +78,8 @@ impl Insert for Half {
         self.strings.blocks.fetch_add(1, Ordering::Relaxed);
         let held = self.strings.held.lock().expect("nobody panics with it");
         drop((self.strings.released.wait_while(held, |held| *held)).expect("nobody panics"));
-        assert!(sound[0][0] != PANIC, "told to");
+        let panics = self.strings.panics.load(Ordering::Relaxed);
+        assert!(!panics && sound[0][0] != PANIC, "told to");
         let latency = self.latency();
         let is_nonsense = sound[0][0] == NONSENSE;
         for ((side, key), line) in sound.into_iter().zip(key).zip(&mut self.line) {
@@ -120,8 +125,8 @@ fn still(work: impl FnOnce()) {
     assert_eq!(violation_count(), before, "the sound thread made memory");
 }
 
-struct Rig {
-    aside: Aside,
+struct Rig<B = Aside> {
+    aside: B,
     watch: Watch,
     strings: Arc<Strings>,
     frame: usize,
@@ -138,7 +143,9 @@ impl Rig {
             frame: 0,
         }
     }
+}
 
+impl<B: Beside> Rig<B> {
     fn hand(&mut self, frames: usize) {
         let sound: Vec<f64> = (self.frame..self.frame + frames).map(tone).collect();
         still(|| self.aside.hand([&sound, &sound], [&[], &[]]));
@@ -522,6 +529,151 @@ fn who_drops_it_waits_for_nobody_and_the_device_ends_in_its_thread() {
     thread::sleep(Duration::from_millis(20));
     drop(aside);
     eventually("it ends", || strings.ended().is_some());
+}
+
+/// A relay with a device of this delay in it.
+fn relay(latency: usize, level: f64) -> (Rig<Relay>, Handover) {
+    let mut rig = Rig::new(latency);
+    rig.aside.stand_in_at(level);
+    let (aside, handover) = Relay::new(rig.aside);
+    let rig = Rig {
+        aside,
+        watch: rig.watch,
+        strings: rig.strings,
+        frame: 0,
+    };
+    (rig, handover)
+}
+
+impl Rig<Relay> {
+    /// Gives the next one and looks at that from now on.
+    fn next(&mut self, handover: &mut Handover, latency: usize, level: f64) {
+        let Rig {
+            mut aside,
+            watch,
+            strings,
+            ..
+        } = Rig::new(latency);
+        aside.stand_in_at(level);
+        handover.give(aside).expect("there is room");
+        (self.watch, self.strings) = (watch, strings);
+    }
+}
+
+#[test]
+fn after_a_panic_the_next_one_goes_on_without_a_step() {
+    for (before, after) in [(0, 0), (100, 100), (0, 100), (100, 0)] {
+        let (mut rig, mut handover) = relay(before, 0.25);
+        let mut heard = Vec::new();
+        for _ in 0..4 {
+            heard.extend(rig.block(LONG));
+        }
+        rig.strings.panics.store(true, Ordering::Relaxed);
+        for _ in 0..3 {
+            heard.extend(rig.block(LONG));
+        }
+        assert_eq!(heard[6 * FRAMES..], rig.due(before, 0.25));
+        let (old, ended) = (rig.watch.clone(), Arc::clone(&rig.strings));
+        eventually("it is told", || old.look().panic.is_some());
+        rig.next(&mut handover, after, 0.25);
+        assert!(handover.is_waiting());
+        for _ in 0..8 {
+            heard.extend(rig.block(LONG));
+            assert!(!handover.is_waiting());
+        }
+        let step = largest_step(&heard);
+        assert!(step < 0.03, "{before} to {after}: {step}");
+        assert_eq!(heard[14 * FRAMES..], rig.due(after, 0.5));
+        assert_eq!(rig.aside.latency(), after);
+        // Of 100 frames two blocks are needed to fill them, and one more when the
+        // dry sound has to go to another place. Without a delay it is one.
+        let dry = if after == 0 { 1 } else { 2 };
+        let look = rig.look();
+        assert_eq!((look.blocks, look.dry, look.panic), (8, dry, None));
+        assert_eq!((old.look().blocks, old.look().dry), (7, 3));
+        assert!(ended.ended().is_some());
+        assert!(handover.take_back().is_some());
+        assert!(handover.take_back().is_none());
+    }
+}
+
+/// The dry sound between them is as loud as the next one was told.
+#[test]
+fn between_two_that_work_there_is_no_step() {
+    for (before, after) in [(0, 0), (100, 100), (0, 100), (100, 0)] {
+        let (mut rig, mut handover) = relay(before, 0.0);
+        let mut heard = Vec::new();
+        for _ in 0..4 {
+            heard.extend(rig.block(LONG));
+        }
+        let old = Arc::clone(&rig.strings);
+        rig.next(&mut handover, after, 0.75);
+        let first = rig.block(LONG);
+        let due = rig.due(after, 0.75);
+        assert!((first[FRAMES - 1] - due[FRAMES - 1]).abs() < 1e-12);
+        heard.extend(first);
+        // That is not the next one yet.
+        assert_eq!(rig.look().dry, 1);
+        for _ in 0..7 {
+            heard.extend(rig.block(LONG));
+        }
+        let step = largest_step(&heard);
+        assert!(step < 0.03, "{before} to {after}: {step}");
+        assert_eq!(heard[11 * FRAMES..], rig.due(after, 0.5));
+        // It sleeps until somebody takes it back, and ends in its own thread.
+        assert_eq!(old.blocks.load(Ordering::Relaxed), 4);
+        assert_eq!(old.ended(), None);
+        drop(handover.take_back());
+        eventually("it ends", || old.ended().is_some());
+    }
+}
+
+/// As a filter that says its delay only when it is switched on.
+#[test]
+fn the_next_one_may_say_its_delay_later() {
+    let (mut rig, mut handover) = relay(0, 1.0);
+    let mut heard = rig.block(LONG);
+    rig.next(&mut handover, 0, 1.0);
+    heard.extend(rig.block(LONG));
+    rig.strings.latency.store(2 * FRAMES, Ordering::Relaxed);
+    for _ in 0..8 {
+        heard.extend(rig.block(LONG));
+    }
+    assert!(largest_step(&heard) < 0.04);
+    assert_eq!(heard[9 * FRAMES..], rig.due(2 * FRAMES, 0.5));
+    // A jump of the mixer is for the one that plays.
+    still(|| rig.aside.restart());
+    assert_eq!(rig.block(LONG), [0.0; FRAMES]);
+    assert_eq!(rig.strings.restarts.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn only_one_waits_and_it_has_to_fit() {
+    let (mut rig, mut handover) = relay(0, 1.0);
+    let make = |rate, frames| {
+        let (device, _) = Half::new(0);
+        let (aside, _) = Aside::new(device, rate, frames, &Seat::default()).expect("it can be");
+        aside
+    };
+    for (rate, frames) in [(RATE, FRAMES / 2), (2 * RATE, FRAMES)] {
+        let refused = handover.give(make(rate, frames));
+        assert_eq!(refused, Err(HandoverError::Sound));
+    }
+    assert!(!handover.is_waiting());
+    rig.next(&mut handover, 0, 1.0);
+    let refused = handover.give(make(RATE, FRAMES));
+    assert_eq!(refused, Err(HandoverError::Waiting));
+    // One after the other, and nobody takes any back but who gives.
+    for _ in 0..20 {
+        rig.block(LONG);
+        rig.next(&mut handover, 0, 1.0);
+    }
+    // The dry one, and the one that leads over.
+    rig.block(LONG);
+    rig.block(LONG);
+    assert_eq!(rig.block(LONG), rig.due(0, 0.5));
+    assert!(handover.take_back().is_some());
+    assert!(handover.take_back().is_none());
 }
 
 #[test]
