@@ -83,6 +83,9 @@ impl Insert for Half {
                 while line.len() < latency + 1 {
                     line.push_front(0.0);
                 }
+                while line.len() > latency + 1 {
+                    line.pop_front();
+                }
                 *sample = line.pop_front().unwrap_or_default();
             }
             if is_nonsense {
@@ -110,6 +113,13 @@ fn tone(frame: usize) -> f64 {
     (frame as f64 * 0.01).sin()
 }
 
+/// Does what the sound thread does, which makes no memory and gives none back.
+fn still(work: impl FnOnce()) {
+    let before = violation_count();
+    assert_no_alloc(work);
+    assert_eq!(violation_count(), before, "the sound thread made memory");
+}
+
 struct Rig {
     aside: Aside,
     watch: Watch,
@@ -131,14 +141,14 @@ impl Rig {
 
     fn hand(&mut self, frames: usize) {
         let sound: Vec<f64> = (self.frame..self.frame + frames).map(tone).collect();
-        self.aside.hand([&sound, &sound], [&[], &[]]);
+        still(|| self.aside.hand([&sound, &sound], [&[], &[]]));
         self.frame += frames;
     }
 
     fn take(&mut self, frames: usize, patience: Duration) -> Vec<f64> {
         let mut heard = [vec![9.0; frames], vec![9.0; frames]];
         let [left, right] = &mut heard;
-        self.aside.take([left, right], Instant::now() + patience);
+        still(|| self.aside.take([left, right], Instant::now() + patience));
         let [left, right] = heard;
         assert_eq!(left, right);
         left
@@ -356,10 +366,9 @@ fn four_compute_at_once() {
         Aside::new(device, RATE, FRAMES, &Seat::default()).expect("it can be")
     });
     let sound = [1.0; FRAMES];
-    let before = violation_count();
     let mut heard = [[0.0; FRAMES]; 2];
     for _ in 0..200 {
-        assert_no_alloc(|| {
+        still(|| {
             for (aside, _) in &mut asides {
                 aside.hand([&sound, &sound], [&[], &[]]);
             }
@@ -371,7 +380,6 @@ fn four_compute_at_once() {
             }
         });
     }
-    assert_eq!(violation_count(), before, "memory was made");
     for (_, watch) in &asides {
         assert_eq!((watch.look().blocks, watch.look().dry), (200, 0));
     }
@@ -384,7 +392,7 @@ fn after_a_restart_nothing_of_before_is_heard() {
         rig.block(LONG);
     }
     rig.hand(FRAMES);
-    rig.aside.restart();
+    still(|| rig.aside.restart());
     assert_eq!(rig.take(FRAMES, LONG), [0.0; FRAMES]);
     let from = rig.frame;
     let mut heard = Vec::new();
@@ -397,27 +405,50 @@ fn after_a_restart_nothing_of_before_is_heard() {
     assert_eq!(rig.look().dry, 0);
 }
 
-/// The dry sound is there first, and then the device's from the same place.
+/// The dry sound goes to the new place first, and the device is heard from there
+/// when its delay has filled: between the two places lies as much as the whole
+/// sound.
 #[test]
 fn another_delay_is_told_and_reached_without_a_step() {
-    let mut rig = Rig::new(0);
-    rig.block(LONG);
-    rig.strings.latency.store(50, Ordering::Relaxed);
-    let mut heard = rig.block(LONG);
-    assert_eq!(rig.aside.latency(), 50);
-    assert_eq!(rig.look().dry, 1);
-    for _ in 0..3 {
+    for (before, after) in [(0, 50), (0, 480), (480, 100), (100, 480), (480, 0)] {
+        let mut rig = Rig::new(before);
+        let mut heard = Vec::new();
+        for _ in 0..20 {
+            heard.extend(rig.block(LONG));
+        }
+        rig.strings.latency.store(after, Ordering::Relaxed);
         heard.extend(rig.block(LONG));
+        assert_eq!(rig.aside.latency(), after);
+        for _ in 0..20 {
+            heard.extend(rig.block(LONG));
+        }
+        // The tone itself has steps of 0.01, and a fade is a block long.
+        let step = largest_step(&heard);
+        assert!(step < 0.06, "{before} to {after}: {step}");
+        assert_eq!(heard[40 * FRAMES..], rig.due(after, 0.5));
+        let filled = after.div_ceil(FRAMES).max(1) as u64;
+        assert_eq!(rig.look().dry, filled, "{before} to {after}");
     }
-    assert!(largest_step(&heard) < 0.03);
-    assert_eq!(heard[3 * FRAMES..], rig.due(50, 0.5));
-    // No more than a second, which is all the dry sound can wait.
+}
+
+/// That is all the dry sound can wait for.
+#[test]
+fn a_delay_is_kept_up_to_a_second() {
+    let mut rig = Rig::new(0);
     rig.strings.latency.store(60_000, Ordering::Relaxed);
     rig.block(LONG);
     assert_eq!(rig.aside.latency(), RATE as usize);
     let (device, _) = Half::new(60_000);
     let (aside, _) = Aside::new(device, RATE, FRAMES, &Seat::default()).expect("it can be");
     assert_eq!(aside.latency(), RATE as usize);
+    let mut rig = Rig::new(60_000);
+    rig.strings.hold(true);
+    let mut heard = Vec::new();
+    for _ in 0..800 {
+        heard = rig.block(Duration::ZERO);
+    }
+    assert_eq!(heard, rig.due(RATE as usize, 1.0));
+    rig.strings.hold(false);
 }
 
 #[test]
@@ -471,6 +502,9 @@ fn who_drops_it_waits_for_nobody_and_the_device_ends_in_its_thread() {
     let mut rig = Rig::new(0);
     rig.strings.hold(true);
     rig.block(Duration::ZERO);
+    eventually("it has the block", || {
+        rig.strings.blocks.load(Ordering::Relaxed) == 1
+    });
     let Rig {
         aside,
         strings,
@@ -488,16 +522,6 @@ fn who_drops_it_waits_for_nobody_and_the_device_ends_in_its_thread() {
     thread::sleep(Duration::from_millis(20));
     drop(aside);
     eventually("it ends", || strings.ended().is_some());
-}
-
-/// Who sleeps until the next block comes needs no processor.
-#[test]
-fn without_sound_it_does_nothing() {
-    let mut rig = Rig::new(0);
-    for _ in 0..3 {
-        thread::sleep(Duration::from_millis(5));
-        assert_eq!(rig.block(LONG), rig.due(0, 0.5));
-    }
 }
 
 #[test]
@@ -523,9 +547,9 @@ fn what_cannot_be_is_an_error() {
 }
 
 /// Says where its thread is, in the first sample of the block.
-struct Where(fn() -> f64);
+struct Where<F>(F);
 
-impl Insert for Where {
+impl<F: FnMut() -> f64 + Send> Insert for Where<F> {
     fn latency(&self) -> usize {
         0
     }
@@ -559,11 +583,40 @@ mod linux {
 
     use super::*;
 
+    /// Who sleeps until the next block comes needs no processor.
+    #[test]
+    #[allow(unsafe_code)]
+    fn without_sound_it_does_nothing() {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the clock of the calling thread is written during the call.
+        let worked = move || {
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+            time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+        };
+        let (mut aside, _) =
+            Aside::new(Where(worked), RATE, 1, &Seat::default()).expect("it can be");
+        let mut ask = || {
+            let mut heard = [[0.0]; 2];
+            let [left, right] = &mut heard;
+            aside.hand([&[0.5]; 2], [&[]; 2]);
+            aside.take([left, right], Instant::now() + LONG);
+            heard[0][0]
+        };
+        let before = ask();
+        thread::sleep(Duration::from_millis(500));
+        let took = ask() - before;
+        assert!(took < 0.02, "{took} s of a processor");
+    }
+
     fn mine() -> CpuSet {
         sched_getaffinity(None).expect("it says so")
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn it_runs_on_its_processors() {
         let there: Vec<u32> = (0..64).filter(|nth| mine().is_set(*nth as usize)).collect();
         let on = |processors: Vec<u32>| Seat {
@@ -579,8 +632,10 @@ mod linux {
         let (heard, refused) = at(&on(vec![only]), says).expect("it is there");
         assert_eq!((heard, refused), (f64::from(only), None));
         assert!(mine().count() as usize >= there.len(), "this thread stays");
+        // SAFETY: it only asks.
+        let all = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) };
         // A computer with all 64 has none to miss.
-        if let Some(missing) = (0..64).find(|nth| !mine().is_set(*nth as usize)) {
+        if let Some(missing) = u32::try_from(all).ok().filter(|missing| *missing < 64) {
             for processors in [vec![missing], vec![only, missing]] {
                 let error = at(&on(processors), says).expect_err("it is not there");
                 let is_refused = matches!(error, AsideError::Seat(SeatError::Refused(_)));

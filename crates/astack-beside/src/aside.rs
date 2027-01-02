@@ -255,3 +255,25 @@ impl Drop for Aside {
         self.thread.unpark();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Wire;
+
+    impl Insert for Wire {
+        fn latency(&self) -> usize {
+            0
+        }
+        fn process(&mut self, _: [&mut [f64]; 2], _: [&[f64]; 2]) {}
+        fn restart(&mut self) {}
+    }
+
+    /// As with plug-ins that are late again and again.
+    #[test]
+    fn it_is_left_out_for_a_second_at_most() {
+        let (aside, _) = Aside::new(Wire, 48_000, 64, &Seat::default()).expect("it can be");
+        assert_eq!(aside.patience.longest(), 750);
+    }
+}
