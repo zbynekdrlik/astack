@@ -1,7 +1,9 @@
-//! What is heard of a chain: the plug-ins' sound while it is there, and while
-//! it is not, the dry sound from the same place in time.
+//! What is heard of something that computes beside the sound: its sound while it
+//! is there, and while it is not, the dry sound from the same place in time.
 
-use crate::gain::Energy;
+/// The squares of the samples of a piece of sound, before the device and behind
+/// it: of the same moment, however long it is on its way through.
+pub type Energy = [f64; 2];
 
 /// The past of one channel, to play it later. Before it there is silence.
 struct Line {
@@ -36,8 +38,13 @@ impl Line {
 }
 
 /// Chooses between the two sounds quantum by quantum. Every change takes one
-/// quantum, so that nothing clicks.
-pub(crate) struct Cover {
+/// quantum, so that nothing clicks. For whoever makes a
+/// [`Beside`](astack_core::Beside) of their own; an [`Aside`](crate::Aside) and
+/// the chains of `astack-host` have it in them.
+///
+/// What stands beside is called the plug-ins here. All slices of one call have
+/// the same length.
+pub struct Cover {
     past: [Line; 2],
     /// The last sample heard.
     last: [f64; 2],
@@ -51,7 +58,8 @@ pub(crate) struct Cover {
 
 impl Cover {
     /// For delays up to `longest` frames. It begins with the plug-ins' sound.
-    pub(crate) fn new(longest: usize) -> Self {
+    #[must_use]
+    pub fn new(longest: usize) -> Self {
         let line = || Line {
             // One more than the longest delay, for the sample before the first.
             ring: vec![0.0; longest + 1],
@@ -70,14 +78,14 @@ impl Cover {
 
     /// From now on the dry sound stands in for the plug-ins at this level. Where
     /// it is wanted, they being switched off, it is heard as it is.
-    pub(crate) fn stand_in_at(&mut self, level: f64) {
+    pub fn stand_in_at(&mut self, level: f64) {
         self.level = level;
     }
 
     /// Forgets the sound before now. There is silence until the next sound had
     /// its time to get through, whatever the plug-ins still have from before.
     /// `empty` frames of the next quantum come before that sound.
-    pub(crate) fn restart(&mut self, empty: usize) {
+    pub fn restart(&mut self, empty: usize) {
         // The rings are long. What is in them stays, out of reach.
         for past in &mut self.past {
             (past.held, past.empty) = (0, empty);
@@ -87,17 +95,17 @@ impl Cover {
     }
 
     /// Takes the sound that comes in.
-    pub(crate) fn push(&mut self, coming: [&[f64]; 2]) {
+    pub fn push(&mut self, coming: [&[f64]; 2]) {
         for (past, coming) in self.past.iter_mut().zip(coming) {
             past.push(coming);
         }
     }
 
     /// [`push`](Self::push) and [`hear`](Self::hear) in one.
-    pub(crate) fn play(
+    pub fn play<S: Copy + Into<f64>>(
         &mut self,
         coming: [&[f64]; 2],
-        plugins: Option<[&[f32]; 2]>,
+        plugins: Option<[&[S]; 2]>,
         wanted: bool,
         latency: usize,
         heard: [&mut [f64]; 2],
@@ -112,9 +120,9 @@ impl Cover {
     /// there is none; `wanted` is false when the dry sound is heard all the
     /// same. What comes back is how strong the dry sound and theirs are, when
     /// only theirs is heard.
-    pub(crate) fn hear(
+    pub fn hear<S: Copy + Into<f64>>(
         &mut self,
-        plugins: Option<[&[f32]; 2]>,
+        plugins: Option<[&[S]; 2]>,
         wanted: bool,
         latency: usize,
         heard: [&mut [f64]; 2],
@@ -140,7 +148,7 @@ impl Cover {
                 let share = (frame + 1) as f64 / frames as f64;
                 *heard = match plugins {
                     Some(sound) => {
-                        let sound = f64::from(sound[channel][frame]);
+                        let sound: f64 = sound[channel][frame].into();
                         match (self.wet, wet) {
                             (true, true) => {
                                 for (sum, sample) in energy.iter_mut().zip([dry, sound]) {
@@ -168,7 +176,14 @@ impl Cover {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gather::{halves, halves_mut};
+
+    fn halves([left, right]: &[Vec<f64>; 2]) -> [&[f64]; 2] {
+        [left, right]
+    }
+
+    fn halves_mut([left, right]: &mut [Vec<f64>; 2]) -> [&mut [f64]; 2] {
+        [left, right]
+    }
 
     const QUANTUM: usize = 4;
 
@@ -379,7 +394,13 @@ mod tests {
         let mut heard = [vec![0.0; 2], vec![0.0; 2]];
         let mut play = |sample: f64| {
             let coming = [vec![sample; 2], vec![sample; 2]];
-            cover.play(halves(&coming), None, true, 2, halves_mut(&mut heard));
+            cover.play(
+                halves(&coming),
+                None::<[&[f32]; 2]>,
+                true,
+                2,
+                halves_mut(&mut heard),
+            );
             heard[0].clone()
         };
         assert!(play(f64::NAN).iter().all(|sample| sample.is_nan()));
