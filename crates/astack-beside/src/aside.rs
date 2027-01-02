@@ -73,7 +73,9 @@ pub struct Aside {
 
 impl Aside {
     /// Gives `insert` a thread, for blocks of up to `frames` frames. A delay of
-    /// its own is kept up to a second.
+    /// its own is kept up to a second. It is never told
+    /// [`heard_at`](Insert::heard_at), and who sets it does so by its own means,
+    /// as a graph knows nothing of it but that it is beside.
     ///
     /// # Errors
     ///

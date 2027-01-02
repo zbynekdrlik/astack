@@ -21,7 +21,7 @@ exclude_re = [
   # Two halves of a word that share no bit.
   "replace \\| with \\^ in bits",
   # More room for the dry sound than it needs is heard by nobody.
-  "replace \\+ with \\* in DirectChain::enter",
+  "replace \\+ with \\* in (DirectChain::enter|Aside::new)",
   # Whether a filter's rest of 1e-30 counts as nothing changes the speed only.
   "replace < with (<=|==) in flush",
   # An equal peak replaces itself.

@@ -7,9 +7,10 @@ Each release says here whether the sound of a part changed and what an applicati
 No sound changes. A new part runs a device of ours in a thread of its own (#58).
 
 - `astack-beside`: `Aside` takes anything that is an `Insert` and runs it beside the sound thread, as a `Beside` for the graph: several compute at once and each gives its block back within that block. They can share what is large, as the weights of a network, which processes cannot.
-- One that is not done in time is passed over as a `DirectChain` is: with the dry sound at the level of `stand_in_at`, with fades, and for longer when it is late again and again. It still gets those blocks, so its memory of the sound has no hole.
+- One that is not done in time is passed over as a `DirectChain` is: with the dry sound at the level of `stand_in_at`, with fades, and for longer when it is late again and again. It still gets those blocks, so its memory of the sound has no hole, until it is eight of them behind.
 - A panic in it is caught. From then on the dry sound is heard, nobody waits, and its `Watch` has the words of the panic. A crash that is no panic, and a program built with `panic = "abort"`, go down with it: that is what the processes of `astack-host` are for.
 - A result that is no number is not heard, is counted, and the device begins again.
+- The graph knows nothing of it but that it is beside: the device is not told `Insert::heard_at`, and an `Adjust` cannot be set by the mixer there. Who sets it does so by its own means.
 - `Seat` says on which processors the thread runs and before whom. Without a word it has the rank of sound: the "Pro Audio" task of Windows, without that service time critical, and on Linux `SCHED_FIFO` where the account may have it. Where the rank is refused the thread runs all the same and `Watch` says so. It is not the `Room` of a chain, as the priority there is that of a whole process.
 
 What to do: nothing. Whoever wants a device beside the sound takes `astack-beside` and gives an `Aside` to `Layout::beside`.

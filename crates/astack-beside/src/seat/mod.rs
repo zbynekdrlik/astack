@@ -15,10 +15,12 @@ use other as system;
 use windows as system;
 
 /// The processors a thread may use and its rank. Without a word it runs wherever
-/// the program may, at the rank of sound.
+/// the program may, at the rank of sound. On Linux it begins where the thread is
+/// that makes it: on the same processors, and as nice.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seat {
-    /// They count from 0 to 63, and have to be among those of the program.
+    /// They count from 0 to 63, and have to be there; on Windows they have to be
+    /// among those of the program.
     pub processors: Option<Vec<u32>>,
     pub rank: Rank,
 }

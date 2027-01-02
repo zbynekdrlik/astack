@@ -27,26 +27,38 @@ impl Rank {
     pub(super) fn take(rank: super::Rank) -> Result<Self, String> {
         let nice = match rank {
             super::Rank::Sound => return before_all().map(|()| Self),
-            super::Rank::High => -10,
-            super::Rank::AboveNormal => -5,
-            super::Rank::Normal => return Ok(Self),
+            super::Rank::High => Some(-10),
+            super::Rank::AboveNormal => Some(-5),
+            super::Rank::Normal => None,
         };
-        let done = setpriority_process(Some(gettid()), nice);
-        done.map(|()| Self).map_err(|error| error.to_string())
+        // A thread of sound may have made this one.
+        schedule(libc::SCHED_OTHER, 0)?;
+        if let Some(nice) = nice {
+            setpriority_process(Some(gettid()), nice).map_err(|error| error.to_string())?;
+        }
+        Ok(Self)
     }
 }
 
-#[allow(unsafe_code)]
 fn before_all() -> Result<(), String> {
-    let limit = getrlimit(Resource::Rtprio).current.unwrap_or(PRIORITY);
-    // Of 0, which is no limit but none at all, the system says what it thinks.
+    // The limit does not hold for an account that may do everything.
+    schedule(libc::SCHED_FIFO, PRIORITY).or_else(|_| {
+        let limit = getrlimit(Resource::Rtprio).current.unwrap_or(PRIORITY);
+        schedule(libc::SCHED_FIFO, limit.clamp(1, PRIORITY))
+    })
+}
+
+#[allow(unsafe_code)]
+fn schedule(policy: i32, priority: u64) -> Result<(), String> {
     let parameters = libc::sched_param {
-        sched_priority: limit.clamp(1, PRIORITY) as i32,
+        sched_priority: priority as i32,
     };
     // SAFETY: 0 is the calling thread, and the parameters live until the call is
     // over.
-    match unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO, &parameters) } {
-        0 => Ok(()),
-        _ => Err(std::io::Error::last_os_error().to_string()),
+    let done = unsafe { libc::sched_setscheduler(0, policy, &parameters) };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().to_string())
     }
 }

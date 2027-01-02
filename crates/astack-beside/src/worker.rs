@@ -28,7 +28,7 @@ pub(crate) struct Block {
 pub(crate) struct Back {
     /// Its delay in frames.
     pub(crate) latency: usize,
-    /// The frames it had without a hole before this block. As long as they are
+    /// The frames it had before this block since the last hole or another delay. As long as they are
     /// fewer than its delay, its sound belongs to something else.
     pub(crate) since: u64,
 }
@@ -74,6 +74,7 @@ pub(crate) struct Worker<I> {
     pub(crate) done: Producer<Block>,
     pub(crate) coming: Consumer<Block>,
     insert: I,
+    latency: usize,
     since: u64,
     shared: Arc<Shared>,
 }
@@ -88,6 +89,7 @@ impl<I: Insert> Worker<I> {
         Self {
             done,
             coming,
+            latency: insert.latency(),
             insert,
             since: ALWAYS,
             shared,
@@ -140,8 +142,13 @@ impl<I: Insert> Worker<I> {
             .flatten()
             .all(|sample| sample.is_finite())
         {
+            let latency = self.insert.latency();
+            if std::mem::replace(&mut self.latency, latency) != latency {
+                // The new delay is not filled yet.
+                self.since = 0;
+            }
             block.back = Some(Back {
-                latency: self.insert.latency(),
+                latency,
                 since: self.since,
             });
             self.since = self.since.saturating_add(block.sound[0].len() as u64);
