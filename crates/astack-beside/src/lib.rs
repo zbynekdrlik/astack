@@ -4,7 +4,8 @@
 //! weights of a network.
 //!
 //! One that is late is passed over with the dry sound, and one that panics is
-//! out of the way for good, which its [`Watch`] tells. A crash that is no panic
+//! out of the way for good, which its [`Watch`] tells. In a [`Relay`] another one
+//! takes its place while the sound goes on. A crash that is no panic
 //! takes the program along: for what may crash there are the processes of
 //! `astack-host`.
 //!
@@ -42,6 +43,7 @@
 mod aside;
 mod cover;
 mod patience;
+mod relay;
 mod seat;
 mod watch;
 mod worker;
@@ -49,6 +51,7 @@ mod worker;
 pub use aside::{Aside, AsideError};
 pub use cover::{Cover, Energy};
 pub use patience::Patience;
+pub use relay::{Handover, HandoverError, Relay};
 pub use seat::{Rank, Seat, SeatError};
 pub use watch::{Look, Watch};
 

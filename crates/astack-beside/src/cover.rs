@@ -94,6 +94,13 @@ impl Cover {
         self.wet = true;
     }
 
+    /// Goes on where `before` was, with its past and what was heard last, but at
+    /// a level of its own.
+    pub(crate) fn follow(&mut self, before: &mut Self) {
+        std::mem::swap(self, before);
+        std::mem::swap(&mut self.level, &mut before.level);
+    }
+
     /// Takes the sound that comes in.
     pub fn push(&mut self, coming: [&[f64]; 2]) {
         for (past, coming) in self.past.iter_mut().zip(coming) {

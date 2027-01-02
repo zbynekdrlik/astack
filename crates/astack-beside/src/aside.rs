@@ -69,6 +69,8 @@ pub struct Aside {
     restarts: bool,
     /// The device's own delay.
     own: usize,
+    /// It took over from another one and was not heard yet.
+    begins: bool,
 }
 
 impl Aside {
@@ -127,6 +129,7 @@ impl Aside {
             follows: true,
             restarts: false,
             own,
+            begins: false,
         };
         Ok((aside, Watch { shared }))
     }
@@ -136,6 +139,22 @@ impl Aside {
     /// howl at the level it has with it.
     pub fn stand_in_at(&mut self, level: f64) {
         self.cover.stand_in_at(level);
+    }
+
+    /// The rate and the longest block.
+    pub(crate) fn sound(&self) -> (usize, usize) {
+        (self.longest, self.frames)
+    }
+
+    /// Goes on where `before` was, between two blocks. The dry sound comes first,
+    /// from the same place until the device says another one.
+    pub(crate) fn follow(&mut self, before: &mut Self) {
+        self.cover.follow(&mut before.cover);
+        self.own = before.own;
+        // It has not heard what came before.
+        (self.follows, self.begins) = (false, true);
+        // One that played before still has the sound of then.
+        self.restarts = self.last > 0;
     }
 
     /// Takes what came back until now, and gives the last block if it is there.
@@ -233,6 +252,7 @@ impl Beside for Aside {
         }
         let back = self.is_handed.then(|| self.wait(until)).flatten();
         let is_usable = back.as_ref().is_some_and(|back| self.is_usable(back));
+        let is_usable = !std::mem::take(&mut self.begins) && is_usable;
         if !is_usable {
             count(&self.shared.dry);
         }

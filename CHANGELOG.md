@@ -2,6 +2,16 @@
 
 Each release says here whether the sound of a part changed and what an application has to do.
 
+## 0.27.0
+
+No sound changes. An `Aside` can be replaced while the mixer plays (#60).
+
+- `Relay` is a `Beside` that holds the `Aside` that plays. Its `Handover`, in an ordinary thread, gives it the next one, after a panic or for a new network. The sound thread takes it at the beginning of a block, and the old one comes back to be dropped (`Handover::take_back`).
+- There is no step, neither after a panic nor between two that both work. In between the dry sound is heard, at the level that the next one was given with `stand_in_at`: for one block when the next device has no delay, else until its delay has filled.
+- Each `Aside` keeps a `Watch` of its own, so the counts begin anew.
+
+What to do: nothing. Whoever wants to replace an `Aside` gives the graph a `Relay` around it.
+
 ## 0.26.0
 
 No sound changes. A new part runs a device of ours in a thread of its own (#58).

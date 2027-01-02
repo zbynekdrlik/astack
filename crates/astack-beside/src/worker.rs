@@ -28,8 +28,9 @@ pub(crate) struct Block {
 pub(crate) struct Back {
     /// Its delay in frames.
     pub(crate) latency: usize,
-    /// The frames it had before this block since the last hole or another delay. As long as they are
-    /// fewer than its delay, its sound belongs to something else.
+    /// The frames it had before this block since the last hole or another delay.
+    /// As long as they are fewer than its delay, its sound belongs to something
+    /// else.
     pub(crate) since: u64,
 }
 

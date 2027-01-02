@@ -69,7 +69,7 @@ checksum = "55ca83137a482d61d916ceb1eba52a684f98004f18e0cafea230fe5579c178a3"
 
 [[package]]
 name = "astack-align"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "astack-core",
  "hound",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "astack-beside"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -92,21 +92,21 @@ dependencies = [
 
 [[package]]
 name = "astack-core"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
 ]
 
 [[package]]
 name = "astack-delay"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
 ]
 
 [[package]]
 name = "astack-dynamics"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "astack-eq"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "astack-graph"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "astack-hearing"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "astack-host"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-beside",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "astack-leveller"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "astack-loudness"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "astack-pan"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "astack-probe"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "astack-core",
  "astack-host",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "astack-rider"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "astack-spectrum"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "assert_no_alloc",
  "astack-core",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "astack-testplug"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "tempfile",
  "vst3",
@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "astack-window"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "jpeg-decoder",
  "jpeg-encoder",
