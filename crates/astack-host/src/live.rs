@@ -6,11 +6,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use astack_beside::Cover;
 use astack_core::Insert;
 use plughost::ChainCanceller;
 
 use crate::chain::{HostError, Plugin};
-use crate::cover::Cover;
 use crate::gain::Gain;
 use crate::gather::{Gather, Quantum, Single, halves, halves_mut, is_sound, to_single};
 use crate::held::Held;

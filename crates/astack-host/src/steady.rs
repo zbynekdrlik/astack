@@ -3,11 +3,11 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
+use astack_beside::Cover;
 use astack_core::Insert;
 use plughost::{BlockContext, Events};
 
 use crate::chain::{Chain, HostError, Plugin, Sound, whole};
-use crate::cover::Cover;
 use crate::gather::{Gather, Quantum, Single, halves, halves_mut, is_sound, to_single};
 use crate::live::{AHEAD, added};
 

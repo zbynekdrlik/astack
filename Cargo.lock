@@ -77,6 +77,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "astack-beside"
+version = "0.26.0"
+dependencies = [
+ "astack-core",
+]
+
+[[package]]
 name = "astack-core"
 version = "0.26.0"
 dependencies = [
@@ -142,6 +149,7 @@ name = "astack-host"
 version = "0.26.0"
 dependencies = [
  "assert_no_alloc",
+ "astack-beside",
  "astack-core",
  "astack-testplug",
  "astack-window",

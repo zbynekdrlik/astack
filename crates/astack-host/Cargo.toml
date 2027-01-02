@@ -21,6 +21,7 @@ name = "wine"
 required-features = ["wine"]
 
 [dependencies]
+astack-beside = { path = "../astack-beside" }
 astack-core.workspace = true
 astack-window.workspace = true
 getrandom = "0.4"

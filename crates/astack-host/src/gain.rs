@@ -1,15 +1,13 @@
 //! How much stronger or weaker the sound is behind a chain than before it.
 
+use astack_beside::Energy;
+
 /// Two thirds of what is told are of the last so many seconds: what an eye can
 /// follow.
 const LATELY: f64 = 0.2;
 /// Weaker sound, in dB of full scale, says nothing: a plug-in may add noise of
 /// its own to it.
 const SILENCE: f64 = -60.0;
-
-/// The squares of the samples of a piece of sound, before the chain and behind
-/// it: of the same moment, however long it is on its way through.
-pub(crate) type Energy = [f64; 2];
 
 /// Hears a chain, quantum by quantum.
 #[derive(Default)]
