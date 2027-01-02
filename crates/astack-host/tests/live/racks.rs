@@ -9,7 +9,7 @@ use super::*;
 
 /// Every process, with its parent. One that ended and whose parent has not asked
 /// how is none.
-fn processes() -> HashMap<u32, u32> {
+pub(super) fn processes() -> HashMap<u32, u32> {
     let all = std::fs::read_dir("/proc").expect("the processes");
     let process = |entry: std::fs::DirEntry| {
         let id = entry.file_name().to_str()?.parse().ok()?;
@@ -56,7 +56,7 @@ fn until_gone(gone: &[u32]) {
     });
 }
 
-fn signal(process: u32, signal: &str) {
+pub(super) fn signal(process: u32, signal: &str) {
     let sent = Command::new("kill")
         .args([signal, &process.to_string()])
         .status();
@@ -64,7 +64,7 @@ fn signal(process: u32, signal: &str) {
 }
 
 /// The rack of the chain that runs.
-fn my_rack() -> u32 {
+pub(super) fn my_rack() -> u32 {
     child_of(std::process::id()).expect("the rack is there")
 }
 

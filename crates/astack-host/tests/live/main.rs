@@ -10,6 +10,8 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 #[cfg(target_os = "linux")]
+mod dying;
+#[cfg(target_os = "linux")]
 mod racks;
 
 use std::path::{Path, PathBuf};
