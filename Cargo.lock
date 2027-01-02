@@ -80,7 +80,14 @@ dependencies = [
 name = "astack-beside"
 version = "0.26.0"
 dependencies = [
+ "assert_no_alloc",
  "astack-core",
+ "astack-graph",
+ "libc",
+ "rtrb",
+ "rustix",
+ "thiserror",
+ "windows",
 ]
 
 [[package]]
