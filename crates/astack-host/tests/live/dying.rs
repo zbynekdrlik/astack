@@ -6,7 +6,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
-use super::racks::{processes, signal};
+use super::racks::{my_rack, processes, signal};
 use super::*;
 
 /// A process that does not end before this is dropped, whoever kills it.
@@ -73,8 +73,8 @@ fn keep(process: u32, ready: &Sender<()>, until: &Receiver<()>) {
     tell(libc::PTRACE_CONT, 0);
 }
 
-/// Kills `process`, which does not end before the plug-ins are heard again.
-fn back_before_it_ended(run: &mut Run, process: u32) {
+/// Kills `process`, which has not ended when the plug-ins are heard again.
+fn back_before_it_ended(run: &mut Run, process: u32) -> Kept {
     let kept = Kept::new(process);
     signal(process, "-KILL");
     run.until("the failure is reported", |run| run.failures().len() == 1);
@@ -84,7 +84,15 @@ fn back_before_it_ended(run: &mut Run, process: u32) {
         panic!("no failure")
     };
     assert_eq!(*how, Failure::Hung);
-    drop(kept);
+    kept
+}
+
+#[test]
+fn nobody_waits_for_a_process_that_takes_its_time_to_end() {
+    let mut run = Run::open(&Home::Here, &[QUARTER]);
+    run.until_plugins();
+    let process = run.keeper().status().process.expect("it runs");
+    drop(back_before_it_ended(&mut run, process));
     // Somebody reaps it.
     let start = Instant::now();
     while processes().contains_key(&process) {
@@ -94,16 +102,22 @@ fn back_before_it_ended(run: &mut Run, process: u32) {
 }
 
 #[test]
-fn nobody_waits_for_a_process_that_takes_its_time_to_end() {
-    let mut run = Run::open(&Home::Here, &[QUARTER]);
-    run.until_plugins();
-    let process = run.keeper().status().process.expect("it runs");
-    back_before_it_ended(&mut run, process);
-}
-
-#[test]
 fn nobody_waits_for_a_rack_that_takes_its_time_to_end() {
     let mut run = Run::open(&rack(), &[QUARTER]);
     run.until_plugins();
-    back_before_it_ended(&mut run, super::racks::my_rack());
+    let first = my_rack();
+    let kept = back_before_it_ended(&mut run, first);
+    let me = std::process::id();
+    let is_next = |(id, parent): &(u32, u32)| *parent == me && *id != first;
+    let (next, _) = (processes().into_iter().find(is_next)).expect("the next rack is there");
+    signal(next, "-KILL");
+    run.until_back(2);
+    // Whoever drops the keeper leaves nothing behind.
+    let lets_go = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(kept);
+    });
+    drop(run.keeper.take());
+    assert!(!processes().contains_key(&first), "it is still there");
+    lets_go.join().expect("it let go");
 }

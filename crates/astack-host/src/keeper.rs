@@ -990,8 +990,9 @@ impl Watch {
         } else if self.stuck >= HANG {
             // It would keep a processor busy for ever.
             self.chain.inner.canceller().cancel();
-            let [_, sound] = self.chain.inner.calling();
-            let plugin = self.plugin(sound).or_else(|| self.last_words().0);
+            // It may take seconds to end, and answers nobody any more.
+            let [window, sound] = self.chain.inner.calling();
+            let plugin = self.plugin(sound).or_else(|| self.plugin(window));
             let reason = format!("no answer for {} s", HANG.as_secs());
             self.fail(Failure::Hung, plugin, reason);
         } else if unusable > self.unusable {

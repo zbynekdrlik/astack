@@ -73,6 +73,9 @@ that play nothing after a new start, so `RealtimeEndpoint::generation` tells of 
   in time leaves the helper as it is when that was asked for, and is thrown away
   when it comes (#51): `Chain::set_patient`, `is_behind`, `catches_up`, `is_free`, `tell` and
   `Error::Busy`.
+- `src/helper/process.rs` and `src/helper.rs`: who ends a helper does not wait until it
+  has ended, as a canceller and a call that ran out of time did (#56). The thread that
+  watches for its exit reaps it, and dropping the helper waits for that thread.
 - `src/scan/mod.rs`: `Scanner::inspect_controlled`, a look into a file in the
   background that can be stopped, so that the end of a program does not wait for a
   plug-in that never loads (#42, the last test of `tests/direct.rs`).

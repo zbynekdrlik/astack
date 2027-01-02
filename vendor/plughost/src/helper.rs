@@ -178,14 +178,14 @@ impl Helper {
         let deadline = Instant::now() + START_TIMEOUT;
         let stream = loop {
             if cancelled() {
-                let _ = child.kill(FailureKind::Cancelled);
+                child.kill(FailureKind::Cancelled);
                 return Ok(None);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             match listener.wait(remaining.min(POLL)) {
                 Ok(true) => {
                     break listener.accept().map_err(|error| {
-                        let _ = child.kill(FailureKind::Host);
+                        child.kill(FailureKind::Host);
                         Error::HelperStart(error)
                     })?;
                 }
@@ -195,12 +195,12 @@ impl Helper {
                         return Err(exited(listener, token, status, remaining.max(POLL)));
                     }
                     if Instant::now() > deadline {
-                        let _ = child.kill(FailureKind::TimedOut);
+                        child.kill(FailureKind::TimedOut);
                         return Err(Error::TimedOut { slot: None });
                     }
                 }
                 Err(error) => {
-                    let _ = child.kill(FailureKind::Host);
+                    child.kill(FailureKind::Host);
                     return Err(Error::HelperStart(error));
                 }
             }
@@ -211,7 +211,7 @@ impl Helper {
         {
             Ok(transport) => transport,
             Err(error) => {
-                let _ = child.kill(FailureKind::Host);
+                child.kill(FailureKind::Host);
                 return Err(Error::HelperStart(error));
             }
         };
@@ -624,8 +624,7 @@ impl Helper {
     fn timed_out(&mut self) -> Error {
         let cancelled = !self.end_reported;
         self.kill(FailureKind::TimedOut);
-        let by_canceller =
-            cancelled && self.child.monitor().end_reason() == Some(FailureKind::Cancelled);
+        let by_canceller = cancelled && self.child.is_cancelled();
         match self.culprit() {
             Ok(slot) if by_canceller => Error::Cancelled { slot },
             Ok(slot) => Error::TimedOut { slot },
@@ -658,8 +657,7 @@ impl Helper {
                 break None;
             }
         };
-        let by_canceller =
-            !self.end_reported && monitor.end_reason() == Some(FailureKind::Cancelled);
+        let by_canceller = !self.end_reported && self.child.is_cancelled();
         self.end_reported = true;
         // A canceller ended the process; the connection is closed here.
         self.transport.close();
@@ -670,11 +668,12 @@ impl Helper {
         })
     }
 
-    /// Terminates and reaps the helper for `reason`, then closes the connection. A reply that
+    /// Terminates the helper for `reason` and closes the connection, without waiting for the
+    /// exit; dropping the helper does. A reply that
     /// arrived after a deadline is discarded, and every later request reports the exit; the owner
     /// recovers the chain in a new helper.
     pub(crate) fn kill(&mut self, reason: FailureKind) {
-        let _ = self.child.kill(reason);
+        self.child.kill(reason);
         self.end_reported = true;
         self.transport.close();
     }

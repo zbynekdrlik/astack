@@ -8,6 +8,7 @@ use std::process::{Child, Command as Program, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use astack_window::Window;
@@ -88,6 +89,7 @@ pub(crate) fn open(
             before: Status::default(),
             counts,
             missed: Missed::default(),
+            leaving: Vec::new(),
         };
         // Who asks at once is told what there is.
         while !watch.news.is_told && watch.rack.is_some() {
@@ -421,6 +423,16 @@ struct Watch {
     before: Status,
     counts: Arc<Counts>,
     missed: Missed,
+    /// Racks that failed, on their way to their end.
+    leaving: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        for rack in self.leaving.drain(..) {
+            let _ = rack.join();
+        }
+    }
 }
 
 impl Watch {
@@ -587,7 +599,7 @@ impl Watch {
     /// The chain does without its rack until another one is started.
     fn fail(&mut self, how: Failure, reason: String) {
         self.shared.unsettled.store(true, Ordering::Release);
-        self.rack = None;
+        self.leave();
         self.before = self.all();
         self.news.last = Status::default();
         let now = Instant::now();
@@ -601,6 +613,20 @@ impl Watch {
         });
         // Until another one runs, nobody else says that there is none.
         self.report(now);
+    }
+
+    /// The rack ends on another thread: it may take seconds to, and until the next
+    /// one is there nobody hears the plug-ins.
+    fn leave(&mut self) {
+        self.leaving.retain(|rack| !rack.is_finished());
+        let Some(rack) = self.rack.take() else {
+            return;
+        };
+        let thread = std::thread::Builder::new().name("astack-rack-ends".into());
+        // Without a thread it ends here.
+        if let Ok(thread) = thread.spawn(move || drop(rack)) {
+            self.leaving.push(thread);
+        }
     }
 
     fn start_again(&mut self) {
