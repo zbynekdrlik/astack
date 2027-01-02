@@ -110,10 +110,14 @@ pub(crate) fn open(
 struct Leaving(Arc<Mutex<Vec<JoinHandle<()>>>>);
 
 impl Leaving {
-    fn end(&self, process: impl FnOnce() + Send + 'static) {
+    fn end(&self, child: &Arc<Mutex<Child>>, patience: Duration) {
         let thread = std::thread::Builder::new().name("astack-rack-ends".into());
-        // Without a thread the program is let go of.
-        let thread = thread.spawn(process);
+        let its = Arc::clone(child);
+        let thread = thread.spawn(move || end(&mut lock(&its), patience));
+        if thread.is_err() {
+            // Nobody waits for it then.
+            let _ = lock(child).kill();
+        }
         let mut threads = lock(&self.0);
         threads.retain(|thread| !thread.is_finished());
         threads.extend(thread);
@@ -145,20 +149,22 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let (child, patience) = (Arc::clone(&self.child), self.patience);
-        self.leaving.end(move || {
-            let begun = Instant::now();
-            let mut child = lock(&child);
-            while begun.elapsed() < patience {
-                if !matches!(child.try_wait(), Ok(None)) {
-                    return;
-                }
-                std::thread::sleep(LOOK);
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-        });
+        self.leaving.end(&self.child, self.patience);
     }
+}
+
+/// Waits for the end of `child`, and sees to it when it takes longer than
+/// `patience`.
+fn end(child: &mut Child, patience: Duration) {
+    let begun = Instant::now();
+    while begun.elapsed() < patience {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(LOOK);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// For how long nothing was heard. Only the time in which somebody listened

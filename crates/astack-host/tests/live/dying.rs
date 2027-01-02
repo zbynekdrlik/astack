@@ -126,6 +126,14 @@ fn leaves_nothing(mut run: Run, kept: Vec<Kept>) {
     lets_go.join().expect("it let go");
 }
 
+/// Without that it was the real program that was kept.
+fn did_not_start(run: &Run) {
+    let Event::Failed { how, .. } = run.failures()[1] else {
+        panic!("no failure")
+    };
+    assert_eq!(*how, Failure::NotStarted);
+}
+
 /// The child of these tests that is none of `known`.
 fn another(known: &[u32]) -> u32 {
     let me = std::process::id();
@@ -175,7 +183,7 @@ fn nobody_waits_for_a_process_that_did_not_start() {
         let folder = tempfile::tempdir().expect("a folder");
         let (mark, program) = (folder.path().join("mark"), folder.path().join("program"));
         let text = format!(
-            "#!/bin/sh\n[ -e '{}' ] && exec sleep 100\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\n[ -e '{0}' ] && : > '{0}.seen' && exec sleep 100\nexec '{1}' \"$@\"\n",
             mark.display(),
             helper().display()
         );
@@ -188,8 +196,11 @@ fn nobody_waits_for_a_process_that_did_not_start() {
         std::fs::write(&mark, "").expect("it is a file");
         signal(first, "-KILL");
         let kept = Kept::new(another(&[first]));
+        let seen = mark.with_extension("seen");
+        until("it has looked", || seen.exists().then_some(()));
         std::fs::remove_file(&mark).expect("it was there");
         is_back(&mut run, 1, Failure::Crashed);
+        did_not_start(&run);
         leaves_nothing(run, vec![kept]);
     });
 }
@@ -201,8 +212,8 @@ fn nobody_waits_for_a_rack_that_did_not_start() {
         let folder = tempfile::tempdir().expect("a folder");
         let (mark, goes) = (folder.path().join("mark"), folder.path().join("goes"));
         let other = format!(
-            "if [ -e \"$1\" ]; then until [ -e \"$2\" ]; do sleep 0.02; done; {KNOCK} \
-         echo ${{ASTACK_RACK#* }} 0.0.1 >&3; sleep 100; fi; shift 2; exec \"$@\""
+            "if [ -e \"$1\" ]; then : > \"$1.seen\"; until [ -e \"$2\" ]; do sleep 0.02; done; {KNOCK} \
+         echo ${{ASTACK_RACK#* }} 0.0.1 >&3; exec sleep 100; fi; shift 2; exec \"$@\""
         );
         let home = script(&other, &[mark.as_os_str(), goes.as_os_str()]);
         let mut run = Run::open(&home, &[QUARTER]);
@@ -211,9 +222,12 @@ fn nobody_waits_for_a_rack_that_did_not_start() {
         std::fs::write(&mark, "").expect("it is a file");
         signal(first, "-KILL");
         let kept = Kept::new(another(&[first]));
+        let seen = mark.with_extension("seen");
+        until("it has looked", || seen.exists().then_some(()));
         std::fs::remove_file(&mark).expect("it was there");
         std::fs::write(&goes, "").expect("it is a file");
         is_back(&mut run, 1, Failure::Crashed);
+        did_not_start(&run);
         leaves_nothing(run, vec![kept]);
     });
 }

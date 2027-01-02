@@ -6,7 +6,7 @@ Each release says here whether the sound of a part changed and what an applicati
 
 No sound changes.
 
-- Plug-ins whose process does not end at once are back as soon as others (#56). The next process was started only when the one before it had ended, and Windows takes seconds for that while a window of a plug-in with graphics is open: a strip was without its plug-ins for 5.5 s. Now the old process ends beside the new one, also when it was a start that failed. The same holds for racks.
+- Plug-ins whose process does not end at once are back as soon as others (#56). The next process was started only when the one before it had ended, and Windows takes seconds for that while a window of a plug-in with graphics is open: a strip was without its plug-ins for 5.5 s. Now the old process ends beside the new one, also when it was itself such a next one and did not start. The same holds for racks. Only when the very first start of a `Door::open_at_once` fails, the next try still waits for its process to end.
 - Such a process is still told as `Failure::Hung`, about a second after its sound stopped, and not as `Failure::Crashed`: until Windows has ended it, nobody knows more. So its plug-ins are missing for that second and the time they need to load. It takes longer when the plug-in was just being asked for something, as its settings.
 - Dropping the `Keeper` waits for all of these processes, as it did, so nothing is left behind.
 
