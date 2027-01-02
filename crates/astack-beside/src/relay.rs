@@ -69,7 +69,8 @@ impl Relay {
     pub fn new(first: Aside) -> (Self, Handover) {
         let sound = first.sound();
         let (next, coming) = RingBuffer::new(1);
-        // One may be on its way back when the next one is given.
+        // Who gives the next one empties this first. But one that was taken just
+        // then may still be on its way here, and the next one sends another.
         let (gone, back) = RingBuffer::new(2);
         let relay = Self {
             playing: first,

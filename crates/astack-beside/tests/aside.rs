@@ -585,13 +585,12 @@ fn after_a_panic_the_next_one_goes_on_without_a_step() {
         assert!(step < 0.03, "{before} to {after}: {step}");
         assert_eq!(heard[14 * FRAMES..], rig.due(after, 0.5));
         assert_eq!(rig.aside.latency(), after);
-        // Of 100 frames two blocks are needed to fill them, and one more when the
-        // dry sound has to go to another place. Without a delay it is one.
+        // Two blocks fill 100 frames; without a delay it is the one of the change.
         let dry = if after == 0 { 1 } else { 2 };
         let look = rig.look();
         assert_eq!((look.blocks, look.dry, look.panic), (8, dry, None));
         assert_eq!((old.look().blocks, old.look().dry), (7, 3));
-        assert!(ended.ended().is_some());
+        eventually("it is dropped", || ended.ended().is_some());
         assert!(handover.take_back().is_some());
         assert!(handover.take_back().is_none());
     }
@@ -645,6 +644,39 @@ fn the_next_one_may_say_its_delay_later() {
     still(|| rig.aside.restart());
     assert_eq!(rig.block(LONG), [0.0; FRAMES]);
     assert_eq!(rig.strings.restarts.load(Ordering::Relaxed), 1);
+}
+
+/// Whoever goes back to the one before gets nothing of what that heard then.
+#[test]
+fn one_that_plays_again_has_forgotten_the_sound_before() {
+    let (mut rig, mut handover) = relay(0, 1.0);
+    rig.block(LONG);
+    let first = Arc::clone(&rig.strings);
+    rig.next(&mut handover, 0, 1.0);
+    rig.block(LONG);
+    let again = handover.take_back().expect("it came back");
+    handover.give(again).expect("there is room");
+    for _ in 0..3 {
+        rig.block(LONG);
+    }
+    assert_eq!(first.blocks.load(Ordering::Relaxed), 4);
+    assert_eq!(first.restarts.load(Ordering::Relaxed), 1);
+    assert_eq!(rig.strings.restarts.load(Ordering::Relaxed), 0, "a new one");
+}
+
+/// Until the next one says its delay, that of the one before holds.
+#[test]
+fn a_next_one_that_is_late_leaves_the_dry_sound_where_it_is() {
+    let (mut rig, mut handover) = relay(100, 1.0);
+    for _ in 0..4 {
+        rig.block(LONG);
+    }
+    rig.next(&mut handover, 0, 1.0);
+    rig.strings.hold(true);
+    let heard = rig.block(Duration::ZERO);
+    assert_eq!(rig.aside.latency(), 100);
+    assert_eq!(heard[FRAMES - 1], rig.due(100, 1.0)[FRAMES - 1]);
+    rig.strings.hold(false);
 }
 
 #[test]
@@ -881,13 +913,15 @@ mod windows {
 #[test]
 fn a_mixer_has_it_in_its_strips() {
     let mut layout = Layout::new(RATE, FRAMES, Plan::Early);
-    let sum = layout.bus();
-    let mut watches = Vec::new();
+    let (sum, steers) = (layout.bus(), layout.input());
+    let (mut watches, mut handovers) = (Vec::new(), Vec::new());
     let hands = [(); 2].map(|()| {
         let hand = layout.input();
         let (device, _) = Half::new(0);
         let (aside, watch) = Aside::new(device, RATE, FRAMES, &Seat::default()).expect("it can be");
-        layout.beside(hand, aside, Key::None);
+        let (relay, handover) = Relay::new(aside);
+        layout.beside(hand, relay, Key::Now(steers.at(Place::In)));
+        handovers.push(handover);
         layout.send(hand.at(Place::BeforeFader), sum);
         watches.push(watch);
         hand
@@ -895,14 +929,14 @@ fn a_mixer_has_it_in_its_strips() {
     let output = layout.output(sum.at(Place::In), None);
     let (mut engine, _control) = layout.build().expect("it can be");
     for block in 0..20 {
-        for (hand, level) in hands.into_iter().zip([1.0, 3.0]) {
+        for (hand, level) in [(hands[0], 1.0), (hands[1], 3.0), (steers, 0.25)] {
             for side in engine.input(hand, FRAMES) {
                 side.fill(level);
             }
         }
         let start = 1_000_000 + block * FRAMES as u64;
         engine.process(start, FRAMES, &[Instant::now() + LONG]);
-        assert_eq!(engine.output(output, FRAMES), [[2.0; FRAMES]; 2]);
+        assert_eq!(engine.output(output, FRAMES), [[2.5; FRAMES]; 2], "{block}");
     }
     for watch in watches {
         assert_eq!((watch.look().blocks, watch.look().dry), (20, 0));
