@@ -153,6 +153,8 @@ impl Aside {
         self.own = before.own;
         // It has not heard what came before.
         (self.follows, self.begins) = (false, true);
+        // One that played before still has the sound of then.
+        self.restarts = self.last > 0;
     }
 
     /// Takes what came back until now, and gives the last block if it is there.

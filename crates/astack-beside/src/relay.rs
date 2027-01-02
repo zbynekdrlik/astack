@@ -127,7 +127,8 @@ impl Handover {
         self.next.is_full()
     }
 
-    /// One that does not play any more. As long as nobody takes it back, its
+    /// One that does not play any more. It can be given again, and has then
+    /// forgotten the sound of before. As long as nobody takes it back, its
     /// thread sleeps and its memory is kept.
     pub fn take_back(&mut self) -> Option<Aside> {
         self.back.pop().ok()
